@@ -11,7 +11,7 @@ from middlewares.jwt_bearer import JWTBearer
 budget_router = APIRouter(prefix="/budgets", tags=["budgets"])
 
 
-@budget_router.get("/", tags=["budgets"], response_model=List[BudgetReadSchema])
+@budget_router.get("/", tags=["budgets"], response_model=List[BudgetReadSchema], dependencies=[Depends(JWTBearer())])
 def get_accounts() -> List[dict]:
     db = Session()
     data = BudgetService(db).read_budgets()
@@ -19,7 +19,7 @@ def get_accounts() -> List[dict]:
     return JSONResponse(content=jsonable_encoder(data), status_code=200)
 
 
-@budget_router.post("/", tags=["budgets"], response_model=dict)
+@budget_router.post("/", tags=["budgets"], response_model=dict, dependencies=[Depends(JWTBearer())])
 def create_budget(budget: BudgetSchema) -> dict:
     db = Session()
     budget_service = BudgetService(db)

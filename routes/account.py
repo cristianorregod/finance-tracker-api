@@ -20,7 +20,7 @@ def get_accounts() -> List[Account]:
     return JSONResponse(content=jsonable_encoder(data), status_code=200)
 
 
-@account_router.post("/", tags=["accounts"], status_code=201, response_model=dict)
+@account_router.post("/", tags=["accounts"], status_code=201, response_model=dict, dependencies=[Depends(JWTBearer())])
 def create_account(account: AccountSchema) -> dict:
     db = Session()
     creatdAccount = AccountService(db).create_account(account).to_dict()
