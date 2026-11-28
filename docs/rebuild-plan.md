@@ -1,0 +1,120 @@
+# Plan de reconstrucción — Finance Tracker
+
+Plan de implementación para reconstruir `finance-tracker-api` y `finance-tracker-app` sobre un modelo de dominio que soporte deuda, tarjetas de crédito, metas de ahorro, presupuestos por categoría, análisis con IA y captura externa (Atajos de iOS / MCP), migrando los datos existentes.
+
+Orden: **proteger → base → núcleo → migrar → capturar → planificar → analizar**.
+
+## Estado
+
+| Fase | Descripción | Estado |
+|---|---|---|
+| 0 | Estabilizar el sistema actual | En curso |
+| 1 | Base del nuevo backend | Pendiente |
+| 2 | Núcleo contable + nuevo frontend | Pendiente |
+| 3 | Migración de datos y corte | Pendiente |
+| 4 | Captura desde iPhone (API keys) | Pendiente |
+| 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
+| 6 | Análisis con IA y MCP | Pendiente |
+
+## Diagnóstico del sistema actual (resumen)
+
+- **Modelo de dominio**: el campo `type` de la transacción intenta representar gasto, ahorro, transferencia y pago de deuda, pero el backend solo distingue `INCOME` del resto.
+- **Saldos no negativos** (`services/transaction.py`, schema `ge=0`): las tarjetas de crédito solo pueden representarse como "cupo disponible", lo que infla el patrimonio.
+- **Budgets como candado**: un gasto que supera el budget se rechaza en lugar de registrarse y señalarse.
+- **Ahorros sin destino**: un `SAVING` sin cuenta destino descuenta el origen y el dinero desaparece.
+- **Contadores incrementales** (`current_balance`, `spent_amount`, `remaining_amount`) que se descuadran con el tiempo.
+- **Seguridad**: registro de usuarios público, endpoints sin JWT y secretos en logs (corregido en la Fase 0).
+- **Frontend**: datos del servidor en Redux sin invalidación (react-query montado pero sin uso), vistas sin URL, fechas desplazadas un día por parseo UTC, sin PWA y sin tests.
+
+## Modelo de dominio objetivo
+
+- **Cuentas**: `kind` = `asset` | `liability`, con subtipos (corriente, ahorro, efectivo, billetera, inversión | tarjeta de crédito, crédito). Saldo con signo y **calculado** a partir de los movimientos. Las tarjetas guardan cupo, día de corte y día de pago; los créditos, tasa, plazo, cuota y día de pago. El disponible de una tarjeta es cupo + saldo.
+- **Movimientos**: `income` | `expense` | `transfer`, con `group_id` para operaciones de varias partes (por ejemplo, cuota de crédito = transferencia de capital + gasto de intereses y seguro). Categoría obligatoria en ingresos y gastos.
+- **Pago de tarjeta** = transferencia de un activo a la tarjeta (el gasto ya se contó al comprar).
+- **Ahorro** = transferencia a una cuenta de ahorro, con **metas** asociadas (objetivo, fecha, aportes).
+- **Categorías** en árbol (grupo → categoría), tipadas como ingreso o gasto.
+- **Budgets**: plan por periodo compuesto por líneas por categoría o grupo. El gasto se calcula; superar una línea se señala y nunca se bloquea. Lo no presupuestado cae en "Sin presupuestar". Los pagos de tarjeta no llevan categoría para no contar doble.
+- **Recurrentes**: reglas que generan movimientos pendientes de confirmar y una vista de próximos pagos.
+
+## Fases
+
+### Fase 0 · Estabilizar el sistema actual
+
+- [x] Respaldo completo de la base de datos, verificado (SQLite restaurable, dump SQL y manifiesto con conteos y checksums), guardado fuera del repositorio en `../finance-tracker-backups/`.
+- [x] Proteger `POST /users` (solo administradores) y exigir JWT en `/accounts`, `/budgets` y `/categories`.
+- [x] Eliminar secretos y datos financieros de los logs (`print`, eco de SQL, `console.log` de la contraseña en el login).
+- [x] Respuestas de error genéricas (sin `str(e)` interno) y mensaje de login uniforme. Los errores de validación de negocio al crear transacciones responden 400 con el detalle.
+- [x] CORS configurable por variable de entorno (`CORS_ORIGINS`) y `LOCAL_DATABASE_URL` opcional para correr el API contra una copia local.
+- [x] Verificado con 23 pruebas contra una copia del respaldo, usando la misma versión de FastAPI de producción (0.111.0).
+- [ ] Desplegar los cambios y definir `CORS_ORIGINS` con el dominio del frontend en el hosting.
+- [ ] Rotar `JWT_SECRET_KEY` por un valor aleatorio de al menos 32 bytes (la clave actual es corta); las sesiones activas deberán iniciar sesión de nuevo.
+
+**Listo cuando:** ningún endpoint de datos responda sin autenticación y no queden secretos en los logs.
+
+### Fase 1 · Base del nuevo backend
+
+- Organización por dominio: `ledger/`, `budgeting/`, `goals/`, `debts/`, `insights/`, `integrations/`, `identity/`. Reglas de negocio en Python puro y repositorios con SQLAlchemy 2 (tipado con `Mapped`).
+- Alembic, pytest, ruff, pydantic-settings, sesión por request vía `Depends` y errores de dominio mapeados a 4xx.
+- **Base de datos nueva en Turso.** La actual queda intacta como respaldo y como origen de la migración.
+- `user_id` en todas las tablas; tokens de acceso más refresh.
+- Montos como enteros; zona horaria `America/Bogota` configurada.
+- CI con lint y tests en cada PR.
+
+### Fase 2 · Núcleo contable + nuevo frontend
+
+- **Backend**: cuentas `asset`/`liability`, movimientos `income`/`expense`/`transfer` con `group_id`, categorías en árbol, saldos calculados con SQL, endpoint de patrimonio, CRUD completo (incluye DELETE), filtros, paginación y búsqueda.
+- **Tests de invariantes**: una compra con tarjeta aumenta la deuda; pagar la tarjeta no cambia el patrimonio; una transferencia es neutra.
+- **Frontend reescrito**: TypeScript, TanStack Query, rutas reales y PWA instalable. Tipos generados desde el OpenAPI del backend. Pantallas de cuentas, movimientos y **captura rápida** (monto con teclado numérico → categoría frecuente → guardar; cuenta y fecha por defecto).
+
+**Listo cuando:** se puede registrar y consultar el día a día en la app nueva.
+
+### Fase 3 · Migración de datos y corte
+
+**Viabilidad: sí.** El historial es continuo, sin duplicados y casi todos los ingresos y gastos tienen categoría. Hallazgos del perfilado (solo lectura):
+
+| Hallazgo | Tratamiento |
+|---|---|
+| Saldos guardados no cuadran con los movimientos en la mayoría de las cuentas | No se migran: se recalculan y se concilian contra saldos reales |
+| Gastos con cuenta destino = tarjeta de crédito | Son pagos de tarjeta → transferencias (algunos además contaban en un budget) |
+| Gastos "Debt Payments" sin destino | Se separan por título: costos financieros (intereses, seguro deudor, cuota de manejo, 4x1000) → gasto; cuotas o abonos a crédito → pago a la cuenta pasivo |
+| `SAVING` sin cuenta destino | Por el título corresponden a metas identificables → cuenta o meta destino |
+| `budget_id` histórico inconsistente (una categoría repartida en varios budgets) | No se migra tal cual; el histórico se recalcula por categoría y los montos de los budgets actuales sirven de punto de partida |
+| `budget_cycles` | Se descarta (es derivable) |
+| `recurring_expenses` | Vacía (viene de la rama sin fusionar `feat/recurring-expenses`) |
+| Unos pocos registros anómalos | Revisión manual |
+
+**Procedimiento:**
+
+1. **ETL idempotente**: lee la base vieja en solo lectura y reconstruye la nueva desde cero en cada ejecución. La app vieja sigue en uso hasta el corte.
+2. **Mapeos versionados (YAML)**: categorías viejas → nuevas; cuentas → nuevo tipo (el `initial_balance` de las tarjetas pasa a ser su cupo); reglas por título (regex) para clasificar; overrides por id para casos puntuales.
+3. **Reporte de migración**: conteos por regla, lista de revisión manual y saldos calculados frente a reales.
+4. **Conciliación**: un movimiento "Ajuste de conciliación" por cuenta y por crédito en la fecha de corte, para que el saldo calculado sea igual al real.
+5. **Validaciones automáticas**: conteos origen = destino + descartes explícitos; gasto por mes y categoría idéntico antes y después; patrimonio final = suma de saldos reales.
+6. **Corte**: congelar la app vieja → ETL final → validar → apuntar el frontend nuevo → archivar la base vieja.
+
+**Insumos que debe aportar el usuario:** saldo real de cada cuenta; deuda y cupo actual de cada tarjeta; créditos vigentes (saldo, tasa, cuota); ubicación física de cada ahorro; decisión sobre los registros anómalos.
+
+### Fase 4 · Captura desde iPhone
+
+- Tabla `api_keys`: hash SHA-256, prefijo visible, scopes (`transactions:write`, `reports:read`, ...), expiración, revocación y último uso. Autenticación unificada JWT o API key, con rate limiting.
+- `POST /quick-entries` con texto libre (por ejemplo, `"45k almuerzo nequi"`): parser determinístico de monto, alias de cuenta y categoría según el historial; `Idempotency-Key` para evitar duplicados; respuesta con texto de confirmación para Siri.
+- Atajos: registro por dictado y automatización de Apple Pay para compras con tarjeta (si las tarjetas lo soportan).
+
+### Fase 5 · Planificación
+
+- **Budgets**: periodo mensual con día de inicio configurable (por ejemplo, día de pago) y vista por quincena; líneas por categoría o grupo; arrastre opcional; "Sin presupuestar"; ritmo de gasto; nunca bloquea.
+- **Metas**: objetivo, fecha, aporte mensual sugerido y cuenta asociada.
+- **Deudas**: tarjetas con próximo pago estimado según el ciclo; créditos con tabla de amortización y flujo "pagar cuota" que separa capital e intereses.
+- **Recurrentes**: salario, arriendo, cuotas y suscripciones generan movimientos pendientes y una vista de próximos pagos.
+
+### Fase 6 · Análisis con IA y MCP
+
+- Servicio de métricas por periodo en SQL (budget vs. real, ritmo, comparación con el periodo anterior, gasto sin presupuestar, próximos pagos, avance de metas y deudas). El modelo nunca hace aritmética.
+- Reportes semanal, quincenal y mensual disparados por un cron externo con una API key de scope `insights:run`.
+- Claude con salida estructurada (JSON con esquema fijo) → tabla `insights` → vista en la app + notificación.
+- Servidor MCP con `log_expense`, `get_budget_status`, `get_balances`, `search_transactions` y `get_upcoming_payments`, autenticado con API key.
+
+## Forma de trabajo
+
+- PRs pequeños por unidad de trabajo; si un cambio supera ~400 líneas, se divide en PRs encadenados.
+- Las fases 2, 3 y 5 tienen decisiones de dominio relevantes: se documentan (propuesta → spec → diseño → tareas) antes de implementarse.
