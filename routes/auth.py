@@ -14,15 +14,15 @@ auth_router = APIRouter(prefix="/auth", tags=["auth"])
 
 @auth_router.post('/login', tags=["auth"])
 def login(user: UserLoginSchema):
+    db = Session()
     try:
-        db = Session()
         user_db = UserService(db).get_user_by_email(user.email)
     
         if not user_db:
             return JSONResponse(
                 content={
                     "error": "Invalid credentials",
-                    "details": "The email does not exist"
+                    "details": "Invalid email or password"
                 },
                 status_code=401
             )
@@ -35,7 +35,7 @@ def login(user: UserLoginSchema):
             return JSONResponse(
                 content={
                     "error": "Invalid credentials",
-                    "details": "You have entered an invalid password"
+                    "details": "Invalid email or password"
                 },
                 status_code=401
             )

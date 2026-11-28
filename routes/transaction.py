@@ -23,10 +23,15 @@ def get_transactions(filter: Optional[str] = Query("all", enum=["this_month", "t
 @transaction_router.post("/", tags=["transactions"], status_code=201, response_model=dict, dependencies=[Depends(JWTBearer())])
 def create_transaction(transaction: TransactionSchema) -> dict:
     db = Session()
-    createdTransaction = TransactionService(
-        db).create_transaction(transaction).to_dict()
-    db.close()
-    return JSONResponse(content={"message": "Transaction created successfully", "transaction": jsonable_encoder(createdTransaction)}, status_code=201)
+
+    try:
+        createdTransaction = TransactionService(
+            db).create_transaction(transaction).to_dict()
+        return JSONResponse(content={"message": "Transaction created successfully", "transaction": jsonable_encoder(createdTransaction)}, status_code=201)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    finally:
+        db.close()
 
 
 @transaction_router.patch("/{transaction_id}", tags=["transactions"], response_model=dict, dependencies=[Depends(JWTBearer())])
