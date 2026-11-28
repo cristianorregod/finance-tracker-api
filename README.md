@@ -1,0 +1,107 @@
+# Finance Tracker API
+
+Personal finance API (FastAPI + SQLAlchemy 2 + Turso/libSQL), being rebuilt in phases.
+See [`docs/rebuild-plan.md`](docs/rebuild-plan.md).
+
+> **Two codebases live here until Phase 2.** The new API is the `app/` package. The legacy
+> API (`main.py`, `config/`, `models/`, `routes/`, `schemas/`, `services/`, `middlewares/`,
+> `utils/`, `requirements.txt`) still runs production and will be removed in Phase 2. Ruff
+> and CI only check the new code.
+
+## Quick path
+
+Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.13 automatically.
+
+```bash
+uv sync                                    # install dependencies into .venv
+export AUTH_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+uv run alembic upgrade head                # create the schema (default: ./finance-dev.db)
+uv run python -m app.cli create-user --email you@example.com --name "You" --role ADMIN
+uv run uvicorn app.main:app --reload       # http://localhost:8000/docs
+uv run pytest                              # tests use temporary SQLite files only
+```
+
+## Configuration
+
+Settings are read from environment variables and from an optional `.env` file in the
+current directory. Empty values count as unset. See [`.env.example`](.env.example).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `APP_ENV` | `development` | `development`, `test` or `production` |
+| `DATABASE_URL` | `sqlite:///./finance-dev.db` | Required in production. A `libsql://host` URL connects to Turso |
+| `DATABASE_AUTH_TOKEN` | — | Turso auth token, used only with `libsql://` URLs |
+| `AUTH_JWT_SECRET` | — | **Required**, at least 32 characters |
+| `ACCESS_TOKEN_TTL_MINUTES` | `15` | JWT access token lifetime |
+| `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token lifetime |
+| `CORS_ORIGINS` | `http://localhost:5173` in development, none otherwise | Comma-separated |
+| `DEFAULT_TIMEZONE` | `America/Bogota` | IANA name; new users get it unless one is given |
+| `SQL_ECHO` | `false` | Logs SQL **with parameters**: local debugging only |
+| `LOG_LEVEL` | `INFO` | |
+
+The new API never reads the legacy `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` variables: it
+uses its own database, separate from the legacy production database.
+
+## Migrations
+
+Alembic reads the database URL from the same settings as the app.
+
+```bash
+uv run alembic upgrade head                         # apply all migrations
+uv run alembic revision --autogenerate -m "<slug>"  # new migration from model changes
+uv run alembic downgrade base                       # drop everything (local only)
+```
+
+`tests/test_migrations.py` fails when the models and the migrations drift apart.
+
+## Creating users
+
+There is no public sign-up. Create users with the CLI (the password is prompted twice), or
+as an admin with `POST /v1/users`.
+
+```bash
+uv run python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--timezone TZ]
+echo "$PASSWORD" | uv run python -m app.cli create-user --email E --name N --password-stdin
+```
+
+## API (v1)
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `GET` | `/health` | — | Checks the database connection |
+| `POST` | `/v1/auth/login` | — | Email + password → access and refresh tokens |
+| `POST` | `/v1/auth/refresh` | — | Rotates the refresh token and returns a new pair |
+| `POST` | `/v1/auth/logout` | — | Revokes the session behind a refresh token |
+| `GET` | `/v1/me` | Bearer | Current user |
+| `POST` | `/v1/users` | Bearer, admin | Creates a user |
+
+Errors always use the same shape: `{"error": {"code": "...", "message": "..."}}`. Validation
+errors (422) also include `details`.
+
+Refresh tokens are single-use. Presenting one that was already rotated is treated as theft:
+every token of that session (its "family") is revoked.
+
+## Layout
+
+```
+app/
+  core/        config, database, errors, security, clock (shared building blocks)
+  identity/    users and auth: domain.py (model + ports), service.py (use cases),
+               infrastructure.py (SQLAlchemy), api.py (HTTP)
+  health.py    GET /health
+  main.py      create_app() factory
+  cli.py       admin commands
+migrations/    Alembic
+tests/         pytest
+```
+
+Modules are named by domain. Business rules live in plain Python services that only
+depend on ports (protocols), so they can be tested without HTTP or a database.
+
+## Checks (same as CI)
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run pytest -q
+```

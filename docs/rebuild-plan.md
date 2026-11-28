@@ -8,8 +8,8 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 | Fase | Descripción | Estado |
 |---|---|---|
-| 0 | Estabilizar el sistema actual | En curso |
-| 1 | Base del nuevo backend | Pendiente |
+| 0 | Estabilizar el sistema actual | Código listo (sin desplegar) |
+| 1 | Base del nuevo backend | Completa |
 | 2 | Núcleo contable + nuevo frontend | Pendiente |
 | 3 | Migración de datos y corte | Pendiente |
 | 4 | Captura desde iPhone (API keys) | Pendiente |
@@ -59,6 +59,18 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 - `user_id` en todas las tablas; tokens de acceso más refresh.
 - Montos como enteros; zona horaria `America/Bogota` configurada.
 - CI con lint y tests en cada PR.
+
+**Resultado (implementado):**
+
+- El código nuevo vive en `app/` y convive con el código viejo hasta la Fase 2. Se ejecuta con `uv run uvicorn app.main:app` (ver `README.md`).
+- **Python 3.13** fijado con uv: el driver de Turso (`sqlalchemy-libsql` → `libsql-experimental`) solo publica binarios hasta cp313.
+- **Variables propias** (`DATABASE_URL`, `DATABASE_AUTH_TOKEN`, `AUTH_JWT_SECRET`): el API nuevo nunca lee las `TURSO_*` del API viejo, para que no pueda escribir en la base de producción actual. `AUTH_JWT_SECRET` exige al menos 32 caracteres.
+- **Autenticación**: access token JWT de 15 minutos más refresh token opaco de 30 días guardado como hash, con rotación en cada uso y revocación de toda la sesión si se reutiliza un token ya rotado. Login con respuesta y tiempo uniformes ante email desconocido, contraseña incorrecta o usuario inactivo. Hashes bcrypt compatibles con el usuario existente.
+- **`Principal`** como abstracción de quien llama (`auth_method` = `jwt` | `api_key`), para agregar API keys en la Fase 4 sin tocar los routers.
+- Rutas bajo `/v1`; errores con formato único `{"error": {"code", "message"}}`; 500 sin detalles internos.
+- Alembic con modo batch para SQLite; una prueba verifica que las migraciones coincidan con los modelos.
+- 50 pruebas sobre SQLite local; CI en GitHub Actions con ruff y pytest.
+- **Pendiente de validar contra una base Turso real (Fase 3):** el `PRAGMA foreign_keys=ON` que se activa en cada conexión y la conversión de URLs `libsql://` (probada solo sin conexión).
 
 ### Fase 2 · Núcleo contable + nuevo frontend
 
