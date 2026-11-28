@@ -253,3 +253,8 @@ $RECYCLE.BIN/
 *.sqlite
 # CodeGraph local index
 .codegraph/
+# SQLite dev/test databases
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
