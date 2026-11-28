@@ -6,15 +6,25 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-# Turso DB config
-TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL")
-TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN")
+# SQL echo logs query parameters (financial data, emails): opt-in for local debugging only.
+SQL_ECHO = os.getenv("SQL_ECHO", "false").lower() == "true"
 
-db_url = f"sqlite+{TURSO_DATABASE_URL}/?secure=true"
+# Optional override to run against a local SQLite copy (e.g. a backup) instead of Turso.
+LOCAL_DATABASE_URL = os.getenv("LOCAL_DATABASE_URL")
 
-engine = create_engine(db_url, connect_args={
-                      'check_same_thread': False,
-                      'auth_token': TURSO_AUTH_TOKEN}, echo=True)
+if LOCAL_DATABASE_URL:
+    engine = create_engine(LOCAL_DATABASE_URL, connect_args={
+                          'check_same_thread': False}, echo=SQL_ECHO)
+else:
+    # Turso DB config
+    TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL")
+    TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN")
+
+    db_url = f"sqlite+{TURSO_DATABASE_URL}/?secure=true"
+
+    engine = create_engine(db_url, connect_args={
+                          'check_same_thread': False,
+                          'auth_token': TURSO_AUTH_TOKEN}, echo=SQL_ECHO)
 
 #Local DB config
 # sqlite_file_name = "../database.sqlite"

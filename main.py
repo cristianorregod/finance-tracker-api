@@ -1,3 +1,4 @@
+import os
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from config.database import Base, engine
@@ -21,12 +22,15 @@ app = FastAPI()
 app.title = "Finance Tracker API"
 app.version = "0.0.1"
 
+# Comma-separated list of allowed origins, e.g. "https://my-app.vercel.app,http://localhost:5173".
+CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "*").split(",") if origin.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Permitir todos los orígenes
-    allow_credentials=True,  # Permitir envío de credenciales como cookies o headers auth
-    allow_methods=["*"],  # Permitir todos los métodos HTTP
-    allow_headers=["*"],  # Permitir todos los encabezados
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,  # Auth uses Bearer headers, never cookies
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
