@@ -26,23 +26,17 @@ class TransactionService():
 
         # Filter by the current month
         if filter == 'this_month':
-            print("entre al mes")
             start_of_month = datetime(
                 datetime.now().year, datetime.now().month, 1).date()
-            print("primer dia del mes", start_of_month)
             query = query.filter(
                 Transaction.transaction_date >= start_of_month)
 
          # Filter by the current week
         elif filter == "this_week":
-            print("entre a la semana")
             today = datetime.now().date()
-            print("hoy", today)
             # Current week's Monday
             start_of_week = today - timedelta(days=today.weekday())
-            print("lunes", start_of_week)
             query = query.filter(Transaction.transaction_date >= start_of_week)
-            print("query", query)
 
         query = query.order_by(Transaction.transaction_date.desc())
         result = result = query.all()

@@ -53,5 +53,4 @@ class ChartService():
             for category, amount in results
         ]
         result = transform_chart_data(CHART_TYPES["pie"], row_data)
-        print("result", result)
         return result

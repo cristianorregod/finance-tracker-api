@@ -11,8 +11,6 @@ class UserService():
     def create_user(self, user: UserSchema):
         password_manager = PasswordManager()
         new_user = User(**user.dict())
-        print("User",new_user)
-        print("Original pass",new_user.password)
         new_user.password = password_manager.hash_password(new_user.password)
         self.db.add(new_user)
         self.db.commit()

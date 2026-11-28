@@ -15,14 +15,10 @@ def create_token(data: dict):
 
 
 def validate_token(token: str):
-    print("token recibido")
     try:
         data: dict = decode(token, key=JWT_SECRET_KEY, algorithms=["HS256"])
-        print("data decodificada", data)
         return data
     except ExpiredSignatureError:
-        print("token expirado")
         return {"error": "token expired"}
     except InvalidTokenError:
-        print("token invalido")
         return {"error": "invalid token"}

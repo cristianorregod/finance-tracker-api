@@ -75,7 +75,6 @@ class AccountService():
             current_balance = account.current_balance
             account.current_balance = current_balance - amount
             account.last_transaction_date = datetime.now()
-            print(account.current_balance)
             self.db.commit()
             return account
         return None

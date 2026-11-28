@@ -17,5 +17,4 @@ class ParametersService():
         transactions = [transaction.to_dict() for transaction in transactions]
         result = {"accounts": accounts, "budgets": budgets,
                   "transactions": transactions, "categories": categories}
-        print("result", result)
         return result
