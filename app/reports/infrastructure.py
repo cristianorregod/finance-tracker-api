@@ -69,3 +69,17 @@ class SqlAlchemyReportRepository:
             for category_id, total in self._session.execute(query)
             if category_id is not None
         }
+
+    def daily_spending(self, user_id: int, start: date, end: date) -> dict[date, int]:
+        query = (
+            select(_Transaction.occurred_on, func.sum(-_Entry.amount_base))
+            .join(_Transaction, _Entry.transaction_id == _Transaction.id)
+            .where(
+                _Transaction.user_id == user_id,
+                _Transaction.kind.in_(_SPENDING),
+                _Transaction.occurred_on >= start,
+                _Transaction.occurred_on <= end,
+            )
+            .group_by(_Transaction.occurred_on)
+        )
+        return {day: int(total) for day, total in self._session.execute(query)}

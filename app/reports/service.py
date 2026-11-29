@@ -1,7 +1,7 @@
 """Report use cases: balances, net worth, cash flow and spending by category."""
 
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -16,12 +16,17 @@ from app.reports.domain import (
     AccountBalance,
     CashFlow,
     CategorySpending,
+    DailySpending,
+    DailySpendingReport,
     MonthlyCashFlow,
     NetWorth,
     NetWorthLine,
     ReportRepository,
     SpendingReport,
 )
+
+# Longest range of the daily spending report (a quarter).
+MAX_DAILY_SPENDING_DAYS = 92
 
 
 class AccountLister(Protocol):
@@ -172,6 +177,33 @@ class ReportService:
             currency=base,
             total=Money(sum(group.amount.amount for group in groups), base),
             groups=tuple(groups),
+        )
+
+    def daily_spending(self, user_id: int, start: date, end: date) -> DailySpendingReport:
+        """Net spending per day (every day of the range, zero included) and its running total,
+        for at most ``MAX_DAILY_SPENDING_DAYS`` days."""
+        _validate_range(start, end)
+        length = (end - start).days + 1
+        if length > MAX_DAILY_SPENDING_DAYS:
+            raise DomainValidationError(
+                f"The range can span at most {MAX_DAILY_SPENDING_DAYS} days"
+            )
+        base = self.base_currency(user_id)
+        spent = self._reports.daily_spending(user_id, start, end)
+        days = []
+        cumulative = 0
+        for offset in range(length):
+            day = start + timedelta(days=offset)
+            cumulative += spent.get(day, 0)
+            days.append(
+                DailySpending(
+                    day=day,
+                    amount=Money(spent.get(day, 0), base),
+                    cumulative=Money(cumulative, base),
+                )
+            )
+        return DailySpendingReport(
+            currency=base, start=start, end=end, total=Money(cumulative, base), days=tuple(days)
         )
 
     def _value(self, user: User, money: Money) -> Money:

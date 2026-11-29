@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
 
+from app.categories.domain import Category
 from app.core.dates import add_months
 
 DEFAULT_START_DAY = 1
@@ -178,6 +179,90 @@ def rollover_carry(steps_oldest_first: Sequence[RolloverStep]) -> dict[int, int]
             if line.rollover
         }
     return carry
+
+
+@dataclass(frozen=True, slots=True)
+class LineStatus:
+    line: BudgetLine
+    category: Category
+    # Carried from the previous period (rollover); can be negative.
+    carry: int
+    spent: int
+    # Variable lines only: where spending should be today (limit × d ÷ D).
+    pace_today: int | None
+
+    @property
+    def limit(self) -> int:
+        return self.line.amount + self.carry
+
+    @property
+    def remaining(self) -> int:
+        return self.limit - self.spent
+
+    @property
+    def over_by(self) -> int | None:
+        return self.spent - self.limit if self.spent > self.limit else None
+
+    @property
+    def over_percent(self) -> int | None:
+        """How much the line is over, as a rounded percentage of its limit."""
+        over_by = self.over_by
+        if over_by is None or self.limit <= 0:
+            return None
+        return (over_by * 200 + self.limit) // (2 * self.limit)
+
+
+@dataclass(frozen=True, slots=True)
+class UnbudgetedSpending:
+    category: Category
+    spent: int
+    # The spending rounded up to the next multiple of 50,000 (base currency units).
+    suggested_amount: int
+
+
+@dataclass(frozen=True, slots=True)
+class HalfStatus:
+    starts_on: date
+    ends_on: date
+    planned: int
+    spent: int
+
+
+class PaceStatus(StrEnum):
+    OVER = "over"
+    UNDER = "under"
+    # Within the tolerance of the planned spending.
+    ON_PACE = "on_pace"
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetStatus:
+    on: date
+    budget: PeriodBudget
+    # Day of the period (1 = starts_on) and totals of the line limits by behavior.
+    day: int
+    fixed: int
+    variable: int
+    # Everything spent in the period, budgeted or not.
+    spent: int
+    unbudgeted_spent: int
+    planned_today: int
+    pace_status: PaceStatus
+    lines: tuple[LineStatus, ...]
+    # Categories without a line (nor a group line) that have positive spending.
+    unbudgeted: tuple[UnbudgetedSpending, ...]
+    halves: tuple[HalfStatus, ...]
+    # Planned spending through each day of the period (index 0 = day 1).
+    planned_by_day: tuple[int, ...]
+
+    @property
+    def total(self) -> int:
+        return self.fixed + self.variable
+
+    @property
+    def pace_diff(self) -> int:
+        """Spent minus planned through today: positive means over the pace."""
+        return self.spent - self.planned_today
 
 
 class BudgetSettingsRepository(Protocol):

@@ -78,6 +78,23 @@ class SpendingReport:
 
 
 @dataclass(frozen=True, slots=True)
+class DailySpending:
+    day: date
+    # Expenses minus refunds of the day, and the running total since the first day.
+    amount: Money
+    cumulative: Money
+
+
+@dataclass(frozen=True, slots=True)
+class DailySpendingReport:
+    currency: Currency
+    start: date
+    end: date
+    total: Money
+    days: tuple[DailySpending, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class MonthlyTotals:
     month: str
     income_base: int
@@ -96,4 +113,8 @@ class ReportRepository(Protocol):
 
     def spending_by_category(self, user_id: int, start: date, end: date) -> dict[int, int]:
         """Net expenses (expenses minus refunds) per category, in base minor units."""
+        ...
+
+    def daily_spending(self, user_id: int, start: date, end: date) -> dict[date, int]:
+        """Net expenses (expenses minus refunds) per day with spending, in base minor units."""
         ...

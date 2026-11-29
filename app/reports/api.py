@@ -4,7 +4,7 @@ import datetime as dt
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.accounts.domain import AccountKind, AccountType
@@ -16,7 +16,13 @@ from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService
 from app.identity.api import ClockDep, ReportsReader
 from app.identity.infrastructure import SqlAlchemyUserRepository
-from app.reports.domain import CashFlow, CategorySpending, NetWorth, SpendingReport
+from app.reports.domain import (
+    CashFlow,
+    CategorySpending,
+    DailySpendingReport,
+    NetWorth,
+    SpendingReport,
+)
 from app.reports.infrastructure import SqlAlchemyReportRepository
 from app.reports.service import ReportService
 
@@ -146,6 +152,39 @@ class SpendingResponse(BaseModel):
         )
 
 
+class DailySpendingDayResponse(BaseModel):
+    date: dt.date
+    # Expenses minus refunds of the day.
+    amount: str
+    # Running total from the first day of the range.
+    cumulative: str
+
+
+class DailySpendingResponse(BaseModel):
+    currency: str
+    start: dt.date = Field(serialization_alias="from")
+    end: dt.date = Field(serialization_alias="to")
+    total: str
+    days: list[DailySpendingDayResponse]
+
+    @classmethod
+    def from_domain(cls, report: DailySpendingReport) -> "DailySpendingResponse":
+        return cls(
+            currency=report.currency.code,
+            start=report.start,
+            end=report.end,
+            total=report.total.to_decimal_string(),
+            days=[
+                DailySpendingDayResponse(
+                    date=day.day,
+                    amount=day.amount.to_decimal_string(),
+                    cumulative=day.cumulative.to_decimal_string(),
+                )
+                for day in report.days
+            ],
+        )
+
+
 # --- Dependencies ------------------------------------------------------------------------
 
 
@@ -188,3 +227,11 @@ def read_spending_by_category(
     principal: ReportsReader, reports: ReportServiceDep, start: FromDate, end: ToDate
 ) -> SpendingResponse:
     return SpendingResponse.from_domain(reports.spending_by_category(principal.user_id, start, end))
+
+
+@router.get("/reports/daily-spending", response_model=DailySpendingResponse)
+def read_daily_spending(
+    principal: ReportsReader, reports: ReportServiceDep, start: FromDate, end: ToDate
+) -> DailySpendingResponse:
+    """Net spending per day and its running total; at most 92 days."""
+    return DailySpendingResponse.from_domain(reports.daily_spending(principal.user_id, start, end))

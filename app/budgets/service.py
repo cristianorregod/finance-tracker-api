@@ -4,6 +4,7 @@ A period is only saved when it gets lines of its own. Until then it inherits the
 last saved period, so every period starts with the previous budget and reading never writes.
 """
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -16,19 +17,36 @@ from app.budgets.domain import (
     BudgetPeriodRepository,
     BudgetSettings,
     BudgetSettingsRepository,
+    BudgetStatus,
+    HalfStatus,
     LineBehavior,
+    LineStatus,
+    PaceStatus,
     Period,
     PeriodBudget,
+    RolloverStep,
+    UnbudgetedSpending,
+    coverage,
+    half_ranges,
     merge_lines,
     natural_period,
+    planned_through,
+    rollover_carry,
 )
 from app.categories.domain import Category, CategoryKind
 from app.core.clock import Clock, local_today
 from app.core.errors import DomainValidationError, NotFoundError
+from app.core.numbers import round_up_to
 from app.currencies.domain import Currency, Money, get_currency
 from app.identity.domain import User
 
 LINE_NOT_FOUND_MESSAGE = "Budget line not found"
+# Spending within this many base-currency units of the plan is "on pace".
+PACE_TOLERANCE_UNITS = 1_000
+# Suggested amounts for unbudgeted spending round up to multiples of this many units.
+SUGGESTION_STEP_UNITS = 50_000
+# How many earlier periods a rollover chain may walk back.
+MAX_ROLLOVER_PERIODS = 120
 EXCLUSIVE_LINES_MESSAGE = (
     "A group has either a group line or lines for its categories in a period, never both"
 )
@@ -51,6 +69,16 @@ class CategoryReader(Protocol):
 
 class UserReader(Protocol):
     def get_by_id(self, user_id: int) -> User | None: ...
+
+
+class SpendingReader(Protocol):
+    def spending_by_category(self, user_id: int, start: date, end: date) -> dict[int, int]:
+        """Expenses minus refunds per category, in base minor units."""
+        ...
+
+    def daily_spending(self, user_id: int, start: date, end: date) -> dict[date, int]:
+        """Expenses minus refunds per day, in base minor units."""
+        ...
 
 
 def _validate_settings(settings: BudgetSettings) -> None:
@@ -292,3 +320,164 @@ class BudgetCategoryReferences:
 
 def _line_key(line: BudgetLine) -> int:
     return line.category_id
+
+
+def _spent_by_line(
+    lines: Sequence[BudgetLine],
+    spent_by_category: dict[int, int],
+    parent_of: dict[int, int | None],
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Spending per line, and per category for the categories no line covers."""
+    covered = coverage([line.category_id for line in lines], parent_of)
+    by_line: defaultdict[int, int] = defaultdict(int)
+    unbudgeted: defaultdict[int, int] = defaultdict(int)
+    for category_id, amount in spent_by_category.items():
+        line_id = covered.get(category_id)
+        if line_id is None:
+            unbudgeted[category_id] += amount
+        else:
+            by_line[line_id] += amount
+    return dict(by_line), dict(unbudgeted)
+
+
+class BudgetStatusService:
+    """The budget of a period against its spending: limits with rollover, pace, halves and
+    unbudgeted spending. Every figure is computed when read."""
+
+    def __init__(
+        self, *, budgets: BudgetService, spending: SpendingReader, categories: CategoryReader
+    ) -> None:
+        self._budgets = budgets
+        self._spending = spending
+        self._categories = categories
+
+    def status(self, user_id: int, on: date | None = None) -> BudgetStatus:
+        """The status of the period containing ``on`` (default: today), as of that day."""
+        on = on or self._budgets.today(user_id)
+        settings = self._budgets.get_settings(user_id)
+        unit = 10 ** self._budgets.base_currency(user_id).exponent
+        budget = self._budgets.budget_on(user_id, on)
+        period = budget.period
+        categories = {category.id: category for category in self._categories.list_for_user(user_id)}
+        parent_of = {category.id: category.parent_id for category in categories.values()}
+
+        spent_by_category = self._spending.spending_by_category(
+            user_id, period.starts_on, period.ends_on
+        )
+        by_line, unbudgeted = _spent_by_line(budget.lines, spent_by_category, parent_of)
+        carry = self._carry(user_id, budget, parent_of)
+        day = period.day_of(on)
+        lines = []
+        for line in budget.lines:
+            limit = line.amount + carry.get(line.category_id, 0)
+            lines.append(
+                LineStatus(
+                    line=line,
+                    category=categories[line.category_id],
+                    carry=carry.get(line.category_id, 0),
+                    spent=by_line.get(line.category_id, 0),
+                    pace_today=(
+                        limit * day // period.days
+                        if line.behavior is LineBehavior.VARIABLE
+                        else None
+                    ),
+                )
+            )
+        fixed = sum(item.limit for item in lines if item.line.behavior is LineBehavior.FIXED)
+        variable = sum(item.limit for item in lines if item.line.behavior is LineBehavior.VARIABLE)
+
+        def planned(through: int) -> int:
+            return planned_through(
+                through,
+                fixed=fixed,
+                variable=variable,
+                days=period.days,
+                ramp_days=settings.fixed_ramp_days,
+            )
+
+        spent = sum(spent_by_category.values())
+        planned_today = planned(day)
+        return BudgetStatus(
+            on=on,
+            budget=budget,
+            day=day,
+            fixed=fixed,
+            variable=variable,
+            spent=spent,
+            unbudgeted_spent=sum(unbudgeted.values()),
+            planned_today=planned_today,
+            pace_status=_pace_status(spent - planned_today, PACE_TOLERANCE_UNITS * unit),
+            lines=tuple(lines),
+            unbudgeted=tuple(
+                UnbudgetedSpending(
+                    category=categories[category_id],
+                    spent=amount,
+                    suggested_amount=round_up_to(amount, SUGGESTION_STEP_UNITS * unit),
+                )
+                for category_id, amount in sorted(
+                    unbudgeted.items(), key=lambda item: (-item[1], item[0])
+                )
+                if amount > 0
+            ),
+            halves=self._halves(user_id, period, planned),
+            planned_by_day=tuple(planned(through) for through in range(1, period.days + 1)),
+        )
+
+    def _halves(self, user_id: int, period: Period, planned: "_Planner") -> tuple[HalfStatus, ...]:
+        daily = self._spending.daily_spending(user_id, period.starts_on, period.ends_on)
+        halves = []
+        for first, last in half_ranges(period.days):
+            starts_on = period.starts_on + timedelta(days=first - 1)
+            ends_on = period.starts_on + timedelta(days=last - 1)
+            halves.append(
+                HalfStatus(
+                    starts_on=starts_on,
+                    ends_on=ends_on,
+                    planned=planned(last) - planned(first - 1),
+                    spent=sum(
+                        amount for day, amount in daily.items() if starts_on <= day <= ends_on
+                    ),
+                )
+            )
+        return tuple(halves)
+
+    def _carry(
+        self, user_id: int, budget: PeriodBudget, parent_of: dict[int, int | None]
+    ) -> dict[int, int]:
+        """Rollover carried into ``budget``'s period, walking back while the chain lasts (one
+        spending query per earlier period)."""
+        steps: list[RolloverStep] = []
+        active = {line.category_id for line in budget.lines}
+        period = budget.period
+        for _ in range(MAX_ROLLOVER_PERIODS):
+            period = self._budgets.previous_period(user_id, period)
+            previous = self._budgets.budget_for(user_id, period)
+            chained = {
+                line.category_id: line
+                for line in previous.lines
+                if line.category_id in active and line.rollover
+            }
+            if not chained:
+                break
+            spent_by_category = self._spending.spending_by_category(
+                user_id, period.starts_on, period.ends_on
+            )
+            by_line, _ = _spent_by_line(previous.lines, spent_by_category, parent_of)
+            steps.append(
+                RolloverStep(
+                    lines=chained,
+                    spent={category_id: by_line.get(category_id, 0) for category_id in chained},
+                )
+            )
+            active = set(chained)
+        return rollover_carry(list(reversed(steps)))
+
+
+class _Planner(Protocol):
+    def __call__(self, through: int, /) -> int: ...
+
+
+def _pace_status(diff: int, tolerance: int) -> PaceStatus:
+    if abs(diff) < tolerance:
+        return PaceStatus.ON_PACE
+    return PaceStatus.OVER if diff > 0 else PaceStatus.UNDER
