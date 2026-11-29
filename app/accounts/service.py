@@ -13,6 +13,7 @@ from app.accounts.domain import (
     MAX_NAME_LENGTH,
     MIN_NUMERIC_ALIAS_LENGTH,
     Account,
+    AccountReferences,
     AccountRepository,
     AccountType,
     AccountUsage,
@@ -149,11 +150,14 @@ class AccountService:
         usage: AccountUsage,
         opening_balances: OpeningBalanceRecorder,
         clock: Clock,
+        references: Sequence[AccountReferences] = (),
     ) -> None:
         self._accounts = accounts
         self._usage = usage
         self._opening_balances = opening_balances
         self._clock = clock
+        # Planning records that point at accounts: they block deletes.
+        self._references = references
 
     def list_accounts(self, user_id: int, *, include_archived: bool = False) -> list[Account]:
         return self._accounts.list(user_id, include_archived=include_archived)
@@ -203,6 +207,12 @@ class AccountService:
         account = self.get_account(user_id, account_id)
         if self._usage.has_movements(account.id):
             raise ConflictError("An account with movements cannot be deleted; archive it instead")
+        for references in self._references:
+            use = references.describe_use(account.id)
+            if use is not None:
+                raise ConflictError(
+                    f"An account used by {use} cannot be deleted; archive it instead"
+                )
         self._accounts.delete(account.id)
 
     def _check_aliases_free(

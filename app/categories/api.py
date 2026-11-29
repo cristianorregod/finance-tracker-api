@@ -12,6 +12,8 @@ from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.categories.service import CategoryInput, CategoryService
 from app.core.api import ReferenceId, ResourceId
 from app.core.db import SessionDep
+from app.funds.infrastructure import SqlAlchemyFundLinkRepository
+from app.funds.service import FundCategoryReferences
 from app.identity.api import ClockDep, CurrentPrincipal, SessionPrincipal
 from app.transactions.infrastructure import SqlAlchemyCategoryUsage
 
@@ -108,6 +110,9 @@ def get_category_service(session: SessionDep, clock: ClockDep) -> CategoryServic
                 periods=SqlAlchemyBudgetPeriodRepository(session),
                 categories=categories,
                 clock=clock,
+            ),
+            FundCategoryReferences(
+                links=SqlAlchemyFundLinkRepository(session), categories=categories, clock=clock
             ),
         ],
     )

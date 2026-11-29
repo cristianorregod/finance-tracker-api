@@ -182,6 +182,16 @@ def rollover_carry(steps_oldest_first: Sequence[RolloverStep]) -> dict[int, int]
 
 
 @dataclass(frozen=True, slots=True)
+class LineFund:
+    """The fund covering a line's category: the line keeps its planned amount (the plan) and
+    shows the fund's available money (the money)."""
+
+    account_id: int
+    name: str
+    available: int
+
+
+@dataclass(frozen=True, slots=True)
 class LineStatus:
     line: BudgetLine
     category: Category
@@ -190,6 +200,7 @@ class LineStatus:
     spent: int
     # Variable lines only: where spending should be today (limit × d ÷ D).
     pace_today: int | None
+    fund: LineFund | None = None
 
     @property
     def limit(self) -> int:

@@ -180,6 +180,7 @@ def test_recetario_4_1_monthly_budget_from_payday(
         "over_by": None,
         "over_percent": None,
         "pace_today": "200000",
+        "fund": None,
     }
     assert lines[ids["rent"]]["pace_today"] is None
     assert lines[ids["rent"]]["spent"] == "2000000"

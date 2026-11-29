@@ -9,6 +9,7 @@ import app.accounts.infrastructure  # noqa: F401
 import app.budgets.infrastructure  # noqa: F401
 import app.categories.infrastructure  # noqa: F401
 import app.currencies.infrastructure  # noqa: F401
+import app.funds.infrastructure  # noqa: F401
 import app.identity.infrastructure  # noqa: F401
 import app.quick_entries.infrastructure  # noqa: F401
 import app.transactions.infrastructure  # noqa: F401

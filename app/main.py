@@ -17,6 +17,7 @@ from app.core.db import create_db_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.currencies.api import router as currencies_router
+from app.funds.api import router as funds_router
 from app.health import router as health_router
 from app.identity.api import router as identity_router
 from app.quick_entries.api import router as quick_entries_router
@@ -71,6 +72,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
     app.include_router(reports_router)
     app.include_router(quick_entries_router)
     app.include_router(budgets_router)
+    app.include_router(funds_router)
     return app
 
 

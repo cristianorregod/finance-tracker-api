@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.accounts.infrastructure import SqlAlchemyAccountRepository
 from app.budgets.domain import (
     BudgetSettings,
     BudgetStatus,
@@ -25,6 +26,8 @@ from app.core.api import ReferenceId, ResourceId
 from app.core.clock import Clock
 from app.core.db import SessionDep
 from app.currencies.domain import Currency, Money
+from app.funds.infrastructure import SqlAlchemyFundLedger, SqlAlchemyFundLinkRepository
+from app.funds.service import FundCalculator
 from app.identity.api import ClockDep, ReportsReader, SessionPrincipal
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.reports.infrastructure import SqlAlchemyReportRepository
@@ -149,6 +152,12 @@ class BudgetTotalsResponse(BaseModel):
     pace_status: PaceStatus
 
 
+class LineFundResponse(BaseModel):
+    account_id: int
+    name: str
+    available: str
+
+
 class BudgetLineStatusResponse(BaseModel):
     category_id: int
     name: str
@@ -168,6 +177,8 @@ class BudgetLineStatusResponse(BaseModel):
     over_percent: int | None
     # Variable lines only: where spending should be today.
     pace_today: str | None
+    # The fund covering the category, with its available money.
+    fund: LineFundResponse | None
 
 
 class UnbudgetedCategoryResponse(BaseModel):
@@ -237,6 +248,15 @@ class BudgetStatusResponse(BaseModel):
                 over_by=optional(item.over_by),
                 over_percent=item.over_percent,
                 pace_today=optional(item.pace_today),
+                fund=(
+                    LineFundResponse(
+                        account_id=item.fund.account_id,
+                        name=item.fund.name,
+                        available=money(item.fund.available),
+                    )
+                    if item.fund is not None
+                    else None
+                ),
             )
 
         period = report.budget.period
@@ -318,10 +338,18 @@ BudgetServiceDep = Annotated[BudgetService, Depends(get_budget_service)]
 
 
 def get_budget_status_service(session: SessionDep, clock: ClockDep) -> BudgetStatusService:
+    categories = SqlAlchemyCategoryRepository(session)
     return BudgetStatusService(
         budgets=build_budget_service(session, clock),
         spending=SqlAlchemyReportRepository(session),
-        categories=SqlAlchemyCategoryRepository(session),
+        categories=categories,
+        funds=FundCalculator(
+            links=SqlAlchemyFundLinkRepository(session),
+            ledger=SqlAlchemyFundLedger(session),
+            accounts=SqlAlchemyAccountRepository(session),
+            categories=categories,
+            users=SqlAlchemyUserRepository(session),
+        ),
     )
 
 

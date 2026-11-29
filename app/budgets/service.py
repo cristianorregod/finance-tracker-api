@@ -20,6 +20,7 @@ from app.budgets.domain import (
     BudgetStatus,
     HalfStatus,
     LineBehavior,
+    LineFund,
     LineStatus,
     PaceStatus,
     Period,
@@ -69,6 +70,12 @@ class CategoryReader(Protocol):
 
 class UserReader(Protocol):
     def get_by_id(self, user_id: int) -> User | None: ...
+
+
+class LineFundReader(Protocol):
+    def line_funds(self, user_id: int, on: date) -> dict[int, LineFund]:
+        """The fund covering each linked category or group on ``on``."""
+        ...
 
 
 class SpendingReader(Protocol):
@@ -345,11 +352,17 @@ class BudgetStatusService:
     unbudgeted spending. Every figure is computed when read."""
 
     def __init__(
-        self, *, budgets: BudgetService, spending: SpendingReader, categories: CategoryReader
+        self,
+        *,
+        budgets: BudgetService,
+        spending: SpendingReader,
+        categories: CategoryReader,
+        funds: LineFundReader | None = None,
     ) -> None:
         self._budgets = budgets
         self._spending = spending
         self._categories = categories
+        self._funds = funds
 
     def status(self, user_id: int, on: date | None = None) -> BudgetStatus:
         """The status of the period containing ``on`` (default: today), as of that day."""
@@ -367,13 +380,17 @@ class BudgetStatusService:
         by_line, unbudgeted = _spent_by_line(budget.lines, spent_by_category, parent_of)
         carry = self._carry(user_id, budget, parent_of)
         day = period.day_of(on)
+        funds = self._funds.line_funds(user_id, on) if self._funds is not None else {}
         lines = []
         for line in budget.lines:
             limit = line.amount + carry.get(line.category_id, 0)
+            parent_id = parent_of.get(line.category_id)
             lines.append(
                 LineStatus(
                     line=line,
                     category=categories[line.category_id],
+                    fund=funds.get(line.category_id)
+                    or (funds.get(parent_id) if parent_id is not None else None),
                     carry=carry.get(line.category_id, 0),
                     spent=by_line.get(line.category_id, 0),
                     pace_today=(

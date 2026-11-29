@@ -4,10 +4,11 @@ Balances are never stored: they are computed from the account's movements.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Protocol
 
+from app.core.dates import add_months, clamped_date
 from app.core.text import words
 from app.currencies.domain import Money
 
@@ -54,6 +55,20 @@ def normalize_alias(alias: str) -> str:
     """Stored form of an alias: lowercase words without accents or punctuation, so it can be
     matched against dictated text and Apple Pay card names ("Débito-1234" → "debito 1234")."""
     return " ".join(words(alias))
+
+
+def last_statement_on(on: date, statement_day: int) -> date:
+    """A card's most recent statement (cut-off) date on or before ``on``; a statement day past
+    the end of a month falls on its last day."""
+    statement = clamped_date(on.year, on.month, statement_day)
+    return statement if statement <= on else add_months(statement, -1, day=statement_day)
+
+
+def payment_due_after(statement_on: date, payment_due_day: int) -> date:
+    """The first payment day strictly after a statement date (same month when the payment day
+    comes later in the month, otherwise the next month)."""
+    due = clamped_date(statement_on.year, statement_on.month, payment_due_day)
+    return due if due > statement_on else add_months(due, 1, day=payment_due_day)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,4 +150,12 @@ class OpeningBalanceRecorder(Protocol):
     def record_opening_balance(self, user_id: int, account_id: int, amount: Money) -> None:
         """Record the initial balance of a new account (an adjustment), in the same unit of
         work as the account."""
+        ...
+
+
+class AccountReferences(Protocol):
+    """Planning records that point at accounts (fund links, goals, loans, recurrences)."""
+
+    def describe_use(self, account_id: int) -> str | None:
+        """What uses the account (e.g. "a goal"), or None when nothing does."""
         ...
