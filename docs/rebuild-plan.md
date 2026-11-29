@@ -10,7 +10,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 |---|---|---|
 | 0 | Estabilizar el sistema actual | Código listo (sin desplegar) |
 | 1 | Base del nuevo backend | Completa |
-| 2 | Núcleo contable + nuevo frontend | Backend en implementación ([diseño aprobado](design/phase-2-ledger.md)); el frontend espera la propuesta de rediseño |
+| 2 | Núcleo contable + nuevo frontend | Backend completo ([diseño](design/phase-2-ledger.md)); el frontend espera la propuesta de rediseño |
 | 3 | Migración de datos y corte | Pendiente |
 | 4 | Captura desde iPhone (API keys) | Pendiente |
 | 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
@@ -81,6 +81,8 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 **Listo cuando:** se puede registrar y consultar el día a día en la app nueva.
 
+**Resultado del backend (2026-11-28):** implementado según el diseño aprobado en 6 commits (monedas y TRM, cuentas, categorías, movimientos, saldos y reportes, eliminación del API viejo), con 254 pruebas. Decisiones de implementación relevantes: las tasas solo las carga un administrador; corregir una tasa o sincronizar la TRM recalcula automáticamente `amount_base` de los movimientos afectados; el patrimonio responde error si falta la tasa de una moneda con saldo. El código viejo se eliminó en `5a2aee4` y sigue disponible en el historial de git.
+
 ### Fase 3 · Migración de datos y corte
 
 **Viabilidad: sí.** El historial es continuo, sin duplicados y casi todos los ingresos y gastos tienen categoría. Hallazgos del perfilado (solo lectura):
@@ -104,6 +106,8 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 4. **Conciliación**: un movimiento "Ajuste de conciliación" por cuenta en la fecha de corte, para que el saldo calculado sea igual al real.
 5. **Validaciones automáticas**: conteos origen = destino + descartes explícitos; gasto por mes y categoría idéntico antes y después; patrimonio final = suma de saldos reales.
 6. **Corte**: congelar la app vieja → ETL final → validar → apuntar el frontend nuevo → archivar la base vieja.
+
+**Notas técnicas:** la base vieja es de un solo usuario (sin `user_id`) y guarda montos como float, que se redondean a unidades menores. `INCOME` suma a `to_account`; los demás tipos restan de `from_account` y, si hay `to_account`, son en realidad transferencias. El ETL usa `TransactionService` con `source=migration` y `source_ref` = id viejo; los hashes bcrypt de contraseña se copian tal cual.
 
 **Insumos que debe aportar el usuario:** saldo real de cada cuenta; deuda y cupo actual de cada tarjeta; ubicación física de cada ahorro; decisión sobre los registros anómalos.
 
