@@ -28,9 +28,10 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 ## Modelo de dominio objetivo
 
-- **Cuentas**: `kind` = `asset` | `liability`, con subtipos (corriente, ahorro, efectivo, billetera, inversión | tarjeta de crédito, crédito). Saldo con signo y **calculado** a partir de los movimientos. Las tarjetas guardan cupo, día de corte y día de pago; los créditos, tasa, plazo, cuota y día de pago. El disponible de una tarjeta es cupo + saldo.
-- **Movimientos**: `income` | `expense` | `transfer`, con `group_id` para operaciones de varias partes (por ejemplo, cuota de crédito = transferencia de capital + gasto de intereses y seguro). Categoría obligatoria en ingresos y gastos.
+- **Cuentas**: `kind` = `asset` | `liability`, con subtipos (corriente, ahorro, efectivo, billetera, inversión | tarjeta de crédito). Saldo con signo y **calculado** a partir de los movimientos. Las tarjetas guardan cupo, día de corte y día de pago. El disponible de una tarjeta es cupo + saldo.
+- **Movimientos**: `income` | `expense` | `transfer`, con `group_id` para operaciones de varias partes (por ejemplo, una compra dividida entre categorías). Categoría obligatoria en ingresos y gastos.
 - **Pago de tarjeta** = transferencia de un activo a la tarjeta (el gasto ya se contó al comprar).
+- **Cuota de crédito** = un gasto en la categoría Créditos por el valor total debitado, sin separar capital, intereses ni seguro. Los créditos no son cuentas.
 - **Ahorro** = transferencia a una cuenta de ahorro, con **metas** asociadas (objetivo, fecha, aportes).
 - **Categorías** en árbol (grupo → categoría), tipadas como ingreso o gasto.
 - **Budgets**: plan por periodo compuesto por líneas por categoría o grupo. El gasto se calcula; superar una línea se señala y nunca se bloquea. Lo no presupuestado cae en "Sin presupuestar". Los pagos de tarjeta no llevan categoría para no contar doble.
@@ -88,7 +89,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 |---|---|
 | Saldos guardados no cuadran con los movimientos en la mayoría de las cuentas | No se migran: se recalculan y se concilian contra saldos reales |
 | Gastos con cuenta destino = tarjeta de crédito | Son pagos de tarjeta → transferencias (algunos además contaban en un budget) |
-| Gastos "Debt Payments" sin destino | Se separan por título: costos financieros (intereses, seguro deudor, cuota de manejo, 4x1000) → gasto; cuotas o abonos a crédito → pago a la cuenta pasivo |
+| Gastos "Debt Payments" sin destino | Se separan por título: costos financieros (intereses, seguro deudor, cuota de manejo, 4x1000) → gasto; cuotas o abonos a crédito → gasto en Créditos |
 | `SAVING` sin cuenta destino | Por el título corresponden a metas identificables → cuenta o meta destino |
 | `budget_id` histórico inconsistente (una categoría repartida en varios budgets) | No se migra tal cual; el histórico se recalcula por categoría y los montos de los budgets actuales sirven de punto de partida |
 | `budget_cycles` | Se descarta (es derivable) |
@@ -100,11 +101,11 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 1. **ETL idempotente**: lee la base vieja en solo lectura y reconstruye la nueva desde cero en cada ejecución. La app vieja sigue en uso hasta el corte.
 2. **Mapeos versionados (YAML)**: categorías viejas → nuevas; cuentas → nuevo tipo (el `initial_balance` de las tarjetas pasa a ser su cupo); reglas por título (regex) para clasificar; overrides por id para casos puntuales.
 3. **Reporte de migración**: conteos por regla, lista de revisión manual y saldos calculados frente a reales.
-4. **Conciliación**: un movimiento "Ajuste de conciliación" por cuenta y por crédito en la fecha de corte, para que el saldo calculado sea igual al real.
+4. **Conciliación**: un movimiento "Ajuste de conciliación" por cuenta en la fecha de corte, para que el saldo calculado sea igual al real.
 5. **Validaciones automáticas**: conteos origen = destino + descartes explícitos; gasto por mes y categoría idéntico antes y después; patrimonio final = suma de saldos reales.
 6. **Corte**: congelar la app vieja → ETL final → validar → apuntar el frontend nuevo → archivar la base vieja.
 
-**Insumos que debe aportar el usuario:** saldo real de cada cuenta; deuda y cupo actual de cada tarjeta; créditos vigentes (saldo, tasa, cuota); ubicación física de cada ahorro; decisión sobre los registros anómalos.
+**Insumos que debe aportar el usuario:** saldo real de cada cuenta; deuda y cupo actual de cada tarjeta; ubicación física de cada ahorro; decisión sobre los registros anómalos.
 
 ### Fase 4 · Captura desde iPhone
 
@@ -116,7 +117,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 - **Budgets**: periodo mensual con día de inicio configurable (por ejemplo, día de pago) y vista por quincena; líneas por categoría o grupo; arrastre opcional; "Sin presupuestar"; ritmo de gasto; nunca bloquea.
 - **Metas**: objetivo, fecha, aporte mensual sugerido y cuenta asociada.
-- **Deudas**: tarjetas con próximo pago estimado según el ciclo; créditos con tabla de amortización y flujo "pagar cuota" que separa capital e intereses.
+- **Deudas**: tarjetas con próximo pago estimado según el ciclo; ficha opcional por crédito (cuota, número de cuotas, fecha de inicio) que muestra cuotas pagadas y restantes, sin tocar saldos.
 - **Recurrentes**: salario, arriendo, cuotas y suscripciones generan movimientos pendientes y una vista de próximos pagos.
 
 ### Fase 6 · Análisis con IA y MCP

@@ -4,16 +4,17 @@ Estado: **propuesta en revisión**. No se implementa hasta que se apruebe.
 
 Alcance: cuentas (activos y pasivos), categorías, movimientos multimoneda, tasas de cambio, saldos calculados, patrimonio y reportes básicos. Al final de la fase se elimina el código viejo del API.
 
-Fuera de alcance (fases posteriores): budgets, metas, amortización de créditos y recurrentes (Fase 5); API keys y captura rápida (Fase 4); migración de datos (Fase 3); frontend (requiere propuesta de rediseño previa).
+Fuera de alcance (fases posteriores): budgets, metas, seguimiento de créditos y recurrentes (Fase 5); API keys y captura rápida (Fase 4); migración de datos (Fase 3); frontend (requiere propuesta de rediseño previa).
 
 ## 1. Principios
 
 1. **El saldo nunca se guarda; se calcula.** Saldo de una cuenta = suma de sus movimientos. Editar o borrar un movimiento no requiere "revertir efectos".
-2. **Signo contable único.** Los activos tienen saldo positivo; los pasivos (tarjetas, créditos), negativo. Patrimonio = suma de todos los saldos convertidos a la moneda base.
+2. **Signo contable único.** Los activos tienen saldo positivo; los pasivos (tarjetas de crédito), negativo. Patrimonio = suma de todos los saldos convertidos a la moneda base.
 3. **Cada movimiento afecta una o dos cuentas** mediante *entradas* (`entries`) con monto con signo en la moneda de cada cuenta. Una transferencia entre monedas tiene dos montos distintos y la tasa queda implícita.
-4. **Pagar una tarjeta o un crédito es una transferencia**, nunca un gasto. Los intereses, seguros y cuotas de manejo sí son gastos.
-5. **Montos exactos.** Enteros en unidades menores según ISO 4217 (COP y USD con 2 decimales). El API expone montos como strings decimales (`"45000"`, `"12.50"`), nunca como floats.
-6. **Todo pertenece a un usuario.** Cada consulta se filtra por el `user_id` del `Principal`; acceder a un recurso de otro usuario responde 404.
+4. **Pagar la tarjeta es una transferencia**, nunca un gasto: el gasto ya se contó al comprar. Los intereses y la cuota de manejo de la tarjeta sí son gastos.
+5. **La cuota de un crédito es un gasto.** Vehículo, libre inversión o vivienda se registran por el valor total debitado en la categoría Créditos, sin separar capital, intereses ni seguro. Los créditos no son cuentas, así que el patrimonio no descuenta su saldo pendiente.
+6. **Montos exactos.** Enteros en unidades menores según ISO 4217 (COP y USD con 2 decimales). El API expone montos como strings decimales (`"45000"`, `"12.50"`), nunca como floats.
+7. **Todo pertenece a un usuario.** Cada consulta se filtra por el `user_id` del `Principal`; acceder a un recurso de otro usuario responde 404.
 
 ## 2. Modelo de datos
 
@@ -30,7 +31,7 @@ Fuera de alcance (fases posteriores): budgets, metas, amortización de créditos
 | `id` | int PK | |
 | `user_id` | FK users | |
 | `name` | str(60) | Único por usuario, sin distinguir mayúsculas |
-| `type` | enum | `checking`, `savings`, `cash`, `digital_wallet`, `investment` (activos) · `credit_card`, `loan` (pasivos). El `kind` (`asset`/`liability`) se deriva del tipo |
+| `type` | enum | `checking`, `savings`, `cash`, `digital_wallet`, `investment` (activos) · `credit_card` (pasivo). El `kind` (`asset`/`liability`) se deriva del tipo |
 | `currency` | ISO 4217 | `COP`, `USD`. No se puede cambiar si la cuenta tiene movimientos |
 | `institution` | str nullable | Banco o app |
 | `icon`, `color` | str nullable | |
@@ -38,9 +39,9 @@ Fuera de alcance (fases posteriores): budgets, metas, amortización de créditos
 | `is_archived` | bool | Una cuenta archivada no acepta movimientos nuevos |
 | `sort_order` | int | |
 | `credit_limit` | int nullable | Solo `credit_card`; unidades menores |
-| `statement_day`, `payment_due_day` | int 1–31 nullable | Solo `credit_card` (`payment_due_day` también para `loan`) |
+| `statement_day`, `payment_due_day` | int 1–31 nullable | Solo `credit_card` |
 
-Los datos de amortización de un crédito (tasa, plazo, cuota) llegan en la Fase 5.
+Los créditos no se modelan como cuentas (principio 5). En la Fase 5 se podrá agregar una ficha opcional por crédito (cuota, número de cuotas, fecha de inicio) que muestre el avance, sin efecto en los saldos.
 
 ### `categories`
 
@@ -63,7 +64,7 @@ Los datos de amortización de un crédito (tasa, plazo, cuota) llegan en la Fase
 | `payee` | str(120) nullable | Comercio o contraparte |
 | `notes` | text nullable | |
 | `category_id` | FK nullable | Requerido en `income`, `expense` y `refund`; prohibido en `transfer` y `adjustment` |
-| `group_id` | uuid nullable | Agrupa movimientos relacionados (cuota de crédito, compra dividida) |
+| `group_id` | uuid nullable | Agrupa movimientos relacionados (por ejemplo, una compra dividida) |
 | `source` | enum | `manual`, `quick_entry`, `api`, `migration` |
 | `source_ref` | str nullable | Trazabilidad (p. ej. id del registro viejo) |
 
@@ -111,7 +112,7 @@ Además:
 | Compra de mercado con tarjeta, 200.000 | `expense` · TC −200.000 · Alimentación > Mercado |
 | Pago de la tarjeta, 1.500.000 | `transfer` · Banco A −1.500.000 / TC +1.500.000 |
 | Intereses o cuota de manejo de la tarjeta | `expense` · TC −monto · Costos financieros > Intereses |
-| Cuota de crédito 1.200.000 (capital 900.000, intereses 280.000, seguro 20.000) | Grupo de 3 en una sola petición: `transfer` Banco A −900.000 / Crédito +900.000; `expense` −280.000 Intereses; `expense` −20.000 Seguros deudores |
+| Cuota del crédito del vehículo, 1.200.000 | `expense` · Banco A −1.200.000 · Créditos > Vehículo |
 | Compra de dólares en Billetera USD | `transfer` · Banco A −4.100.000 COP / Billetera USD +1.000,00 USD (tasa 4.100 implícita) |
 | Rendimientos de Billetera USD o Inversión USD | `income` · Billetera USD +3,25 USD · Ingresos > Rendimientos |
 | Gasto pagado en USD desde Inversión USD | `expense` · Inversión USD −25,00 USD · categoría; `amount_base` con la TRM del día |
@@ -145,7 +146,7 @@ Además:
   - `income` / `expense` / `refund`: `{account_id, amount, category_id, ...}`
   - `transfer`: `{from_account_id, to_account_id, amount, to_amount?}` (`to_amount` obligatorio si las monedas difieren)
   - `adjustment`: `{account_id, amount (con signo)}`
-- `POST /transactions/batch`: varios movimientos atómicos con un `group_id` compartido (cuotas, compras divididas; también lo usará la migración).
+- `POST /transactions/batch`: varios movimientos atómicos con un `group_id` compartido (compras divididas; también lo usará la migración).
 - `GET /transactions/{id}`, `PATCH /transactions/{id}` (recalcula las entradas), `DELETE /transactions/{id}` (`?delete_group=true` para borrar el grupo).
 
 **Tasas**: `GET /exchange-rates?currency&from&to`, `PUT /exchange-rates/{currency}/{date}`.
@@ -160,7 +161,7 @@ Además:
 Se crean al dar de alta un usuario y se pueden editar. La migración mapeará las 20 categorías viejas a este árbol.
 
 - **Ingresos**: Salario · Honorarios · Rendimientos · Ventas · Regalos recibidos · Otros ingresos
-- **Vivienda**: Arriendo o cuota · Administración · Servicios públicos · Internet y telefonía · Mantenimiento
+- **Vivienda**: Arriendo · Administración · Servicios públicos · Internet y telefonía · Mantenimiento
 - **Alimentación**: Mercado · Restaurantes · Domicilios
 - **Transporte**: Combustible · Taxi y transporte público · Parqueaderos y peajes · Mantenimiento del vehículo · SOAT y seguros del vehículo
 - **Salud**: Medicina prepagada y EPS · Medicamentos · Consultas
@@ -169,6 +170,7 @@ Se crean al dar de alta un usuario y se pueden editar. La migración mapeará la
 - **Personal**: Ropa · Cuidado personal · Gimnasio
 - **Entretenimiento**: Suscripciones · Salidas · Hobbies · Viajes
 - **Regalos y donaciones**
+- **Créditos**: Vehículo · Libre inversión · Vivienda · Otros créditos
 - **Costos financieros**: Intereses · Cuota de manejo · Seguros deudores · 4x1000 · Comisiones
 - **Impuestos**
 - **Otros gastos**
@@ -194,6 +196,8 @@ Commits por unidad de trabajo, cada uno con sus pruebas:
 6. Eliminación del código viejo del API y actualización del README.
 
 ## 10. Decisiones a confirmar
+
+Ya confirmado: las cuotas de créditos se registran como gasto, sin cuenta de crédito (principio 5).
 
 1. **Moneda base COP** para patrimonio, reportes y budgets.
 2. **Tarjetas en una sola moneda.** Si alguna tarjeta factura aparte en USD (bimoneda), en esta versión las compras en dólares se registran por el valor en pesos que cobra el banco.
