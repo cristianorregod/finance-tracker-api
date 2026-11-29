@@ -1,6 +1,6 @@
 # Diseño Fase 4 — Captura desde iPhone
 
-Estado: **propuesto** (2026-11-29).
+Estado: **implementado** (2026-11-29), sin desplegar.
 
 Alcance: API keys con scopes, autenticación unificada (JWT o API key), alias de cuenta, `POST /v1/quick-entries` con parser determinístico e idempotencia, y la guía de Atajos de iPhone. Fuera de alcance: MCP y reportes con IA (Fase 6).
 

@@ -147,14 +147,15 @@ every token of that session (its "family") is revoked.
 
 ```
 app/
-  core/          config, database, errors, security, clock, HTTP helpers
-  identity/      users and auth
+  core/          config, database, errors, security, clock, rate limiting, text, HTTP helpers
+  identity/      users, auth (JWT and API keys) and scopes
   currencies/    currency registry, Money, exchange rates and the TRM sync (trm.py)
   accounts/      bank accounts, cash, wallets, investments, funds (assets) and credit cards
   categories/    income and expense categories (group → category) and the default tree
   transactions/  movements and their account entries (the ledger)
   reports/       computed balances, net worth, cash flow and spending (SQL aggregates)
   migration/     Phase 3 import of the legacy database, reconciliation and report
+  quick_entries/ Phase 4 one-line capture (iPhone Shortcuts): parser, Siri reply, idempotency
   health.py      GET /health
   main.py        create_app() factory
   cli.py         admin commands

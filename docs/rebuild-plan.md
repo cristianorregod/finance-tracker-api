@@ -12,7 +12,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 | 1 | Base del nuevo backend | Completa |
 | 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
 | 3 | Migración de datos y corte | Migración lista y aprobada ([diseño](design/phase-3-migration.md)); el corte se hace al final de la reconstrucción |
-| 4 | Captura desde iPhone (API keys) | Pendiente |
+| 4 | Captura desde iPhone (API keys) | Completa: backend y app ([diseño](design/phase-4-capture.md)), sin desplegar |
 | 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
 | 6 | Análisis con IA y MCP | Pendiente |
 
@@ -127,6 +127,17 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 - Tabla `api_keys`: hash SHA-256, prefijo visible, scopes (`transactions:write`, `reports:read`, ...), expiración, revocación y último uso. Autenticación unificada JWT o API key, con rate limiting.
 - `POST /quick-entries` con texto libre (por ejemplo, `"45k almuerzo nequi"`): parser determinístico de monto, alias de cuenta y categoría según el historial; `Idempotency-Key` para evitar duplicados; respuesta con texto de confirmación para Siri.
 - Atajos: registro por dictado y automatización de Apple Pay para compras con tarjeta (si las tarjetas lo soportan).
+
+**Resultado (2026-11-29):** implementado según el [diseño](design/phase-4-capture.md) en el API y en la app. El API queda con 426 pruebas y la app con 178.
+
+- **API keys** `ftk_<prefijo>_<secreto>`: solo se guarda el SHA-256 y el texto plano se muestra una vez. Cuatro scopes (`transactions:write`, `transactions:read`, `accounts:read`, `reports:read`) aplicados en todos los routers; gestionar keys, cuentas, categorías y lo de administrador exige sesión. Autenticación unificada con `Authorization: Bearer` (JWT o key). `last_used_at` se registra como máximo una vez por minuto, aunque el request falle.
+- **Rate limiting** de 60 requests por minuto por key, en memoria del proceso (configurable con `API_KEY_RATE_LIMIT_PER_MINUTE`). En serverless es por instancia: un freno, no una garantía.
+- **Alias de cuenta** normalizados (minúsculas, sin tildes ni puntuación) y únicos por usuario, editables desde el formulario de cuentas.
+- **`POST /v1/quick-entries`** con texto ("45k almuerzo visa") o con los datos de una compra con Apple Pay (monto, comercio, tarjeta). Parser determinístico en el servidor (fuente de verdad): monto con los formatos de la app, cuenta por alias, nombre o la más usada recientemente, categoría por palabra clave, nombre, historial o "Otros gastos". Responde el movimiento (`source=quick_entry`) y una frase para Siri que avisa cuando adivinó la cuenta o la categoría. `Idempotency-Key` guardada 24 horas por usuario. `POST /v1/quick-entries/preview` interpreta sin registrar.
+- **App:** pantallas "API keys" (lista, crear con la key visible una sola vez y botón de copiar, revocar con confirmación) y "Atajos de iPhone" (guía paso a paso con los valores para copiar). El parser local de texto rápido se alineó con el del servidor y sigue funcionando sin red; la app no usa `preview` todavía.
+- **Verificado en local** contra una base SQLite nueva: login, creación de keys, entradas por texto y estructuradas, repetición con `Idempotency-Key` sin duplicar, 403 sin scope, 401 con una key revocada, 429 en el request 61 y ninguna key en texto plano en la base ni en los logs. En la app, crear y revocar una key y abrir la guía a 390 y 1280 px sin errores de consola.
+
+Pendiente: desplegar; crear los atajos en el iPhone y confirmar con una compra real que el banco dispara la automatización de Wallet; decidir si el rate limit necesita un almacén compartido cuando haya más de una instancia.
 
 ### Fase 5 · Planificación
 
