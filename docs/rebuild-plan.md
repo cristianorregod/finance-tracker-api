@@ -10,7 +10,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 |---|---|---|
 | 0 | Estabilizar el sistema actual | Código listo (sin desplegar) |
 | 1 | Base del nuevo backend | Completa |
-| 2 | Núcleo contable + nuevo frontend | Backend completo ([diseño](design/phase-2-ledger.md)); el frontend espera la propuesta de rediseño |
+| 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
 | 3 | Migración de datos y corte | Pendiente |
 | 4 | Captura desde iPhone (API keys) | Pendiente |
 | 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
@@ -82,6 +82,14 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 **Listo cuando:** se puede registrar y consultar el día a día en la app nueva.
 
 **Resultado del backend (2026-11-28):** implementado según el diseño aprobado en 6 commits (monedas y TRM, cuentas, categorías, movimientos, saldos y reportes, eliminación del API viejo), con 254 pruebas. Decisiones de implementación relevantes: las tasas solo las carga un administrador; corregir una tasa o sincronizar la TRM recalcula automáticamente `amount_base` de los movimientos afectados; el patrimonio responde error si falta la tasa de una moneda con saldo. El código viejo se eliminó en `5a2aee4` y sigue disponible en el historial de git.
+
+**Resultado del frontend (2026-11-29):** la propuesta de rediseño se aprobó como prototipo funcional y la app se reescribió en `finance-tracker-app` (React 19, TypeScript, React Router 7, TanStack Query, tipos generados del OpenAPI, CSS propio y PWA instalable), con 153 pruebas. Incluye inicio, movimientos, captura rápida (texto rápido, compras divididas, transferencias entre monedas), cuentas con pago de tarjeta y gestión de categorías. Mientras no existan presupuestos, el inicio compara el gasto con el mismo punto del mes anterior. Vacíos del backend a resolver en fases siguientes:
+
+- No hay reporte de gasto diario: la gráfica de ritmo pagina `/v1/transactions`.
+- La búsqueda `q` no considera el nombre de la categoría.
+- La página de movimientos no devuelve el total de resultados.
+- Las tarjetas no tienen saldo de corte: los próximos pagos muestran la deuda actual.
+- Las categorías por defecto no traen color: el frontend asigna el color de cada grupo por nombre.
 
 ### Fase 3 · Migración de datos y corte
 
