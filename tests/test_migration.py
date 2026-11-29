@@ -8,22 +8,27 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
-from app import cli
+from app.accounts.domain import AccountType
 from app.accounts.infrastructure import AccountModel
 from app.categories.defaults import DEFAULT_CATEGORY_TREE
+from app.categories.domain import CategoryKind
 from app.categories.infrastructure import CategoryModel
 from app.core.config import Settings
-from app.currencies.infrastructure import ExchangeRateModel, SqlAlchemyExchangeRateRepository
-from app.currencies.service import TrmSyncService
 from app.identity.infrastructure import UserModel
 from app.migration.config import load_config
 from app.migration.errors import ConfigError
-from app.migration.infrastructure import build_migration_service
-from app.migration.legacy import read_legacy
-from app.migration.rules import Issue, Rule, matching_keyword, normalize_text, to_minor_units
-from app.migration.service import MigrationResult, Status
+from app.migration.legacy import LegacyTransaction
+from app.migration.rules import (
+    Issue,
+    Rule,
+    RuleContext,
+    classify,
+    matching_keyword,
+    normalize_text,
+    to_minor_units,
+)
+from app.migration.service import Status
 from app.transactions.infrastructure import TransactionModel
 from tests.migration_support import (
     BASE_CONFIG,
@@ -31,6 +36,10 @@ from tests.migration_support import (
     LEGACY_TRANSACTIONS,
     TRM_QUOTES,
     build_legacy_database,
+    migrate,
+    migrated_movements,
+    run_service,
+    table_counts,
     write_config,
 )
 from tests.support import FakeTrmSource, FrozenClock
@@ -118,80 +127,6 @@ def config_path(tmp_path: Path) -> Path:
     return write_config(tmp_path / "migration.json")
 
 
-def migrate(
-    settings: Settings,
-    legacy: Path,
-    config: Path,
-    *extra: str,
-    source: FakeTrmSource | None = None,
-) -> int:
-    return cli.main(
-        ["migrate-legacy", "--source", str(legacy), "--config", str(config), *extra],
-        settings=settings,
-        trm_source=source or FakeTrmSource(TRM_QUOTES),
-    )
-
-
-def run_service(app: FastAPI, legacy: Path, config: Path, clock: FrozenClock) -> MigrationResult:
-    with app.state.session_factory() as session:
-
-        def sync(start: date, end: date) -> str:
-            TrmSyncService(
-                rates=SqlAlchemyExchangeRateRepository(session),
-                source=FakeTrmSource(TRM_QUOTES),
-                clock=clock,
-            ).sync(start, end)
-            return "synced"
-
-        service = build_migration_service(
-            session, clock, default_timezone="America/Bogota", sync_rates=sync
-        )
-        result = service.run(read_legacy(legacy), load_config(config))
-        session.commit()
-    return result
-
-
-def category_paths(session: Session) -> dict[int, str]:
-    rows = list(session.scalars(select(CategoryModel)))
-    names = {row.id: row.name for row in rows}
-    return {
-        row.id: row.name if row.parent_id is None else f"{names[row.parent_id]} > {row.name}"
-        for row in rows
-    }
-
-
-def migrated_movements(app: FastAPI) -> dict[str, tuple[str, dict[str, int], str | None]]:
-    with app.state.session_factory() as session:
-        paths = category_paths(session)
-        accounts = {row.id: row.name for row in session.scalars(select(AccountModel))}
-        rows = session.scalars(
-            select(TransactionModel).where(TransactionModel.source == "migration")
-        )
-        return {
-            row.source_ref or "": (
-                row.kind,
-                {accounts[entry.account_id]: entry.amount for entry in row.entries},
-                paths.get(row.category_id) if row.category_id is not None else None,
-            )
-            for row in rows
-        }
-
-
-def table_counts(app: FastAPI) -> dict[str, int]:
-    models = {
-        "users": UserModel,
-        "accounts": AccountModel,
-        "categories": CategoryModel,
-        "transactions": TransactionModel,
-        "exchange_rates": ExchangeRateModel,
-    }
-    with app.state.session_factory() as session:
-        return {
-            name: session.scalar(select(func.count()).select_from(model)) or 0
-            for name, model in models.items()
-        }
-
-
 # --- Pure helpers ----------------------------------------------------------------------------
 
 
@@ -210,6 +145,39 @@ def test_legacy_floats_become_cents_flagging_fractions(
     amount: float, expected: tuple[int, bool]
 ) -> None:
     assert to_minor_units(amount) == expected
+
+
+@pytest.mark.parametrize(
+    ("category_id", "issues"),
+    [(None, (Issue.MISSING_CATEGORY,)), (8, (Issue.CATEGORY_KIND_MISMATCH,))],
+)
+def test_legacy_category_problems_are_reported_even_when_a_title_rule_decides(
+    tmp_path: Path, category_id: int | None, issues: tuple[Issue, ...]
+) -> None:
+    context = RuleContext(
+        config=load_config(write_config(tmp_path / "c.json")),
+        account_keys={1: "banco"},
+        account_types={"banco": AccountType.SAVINGS},
+        legacy_categories={8: "Hobbies"},
+        kind_of=lambda path: (
+            CategoryKind.INCOME if path.startswith("Ingresos") else CategoryKind.EXPENSE
+        ),
+    )
+    record = LegacyTransaction(
+        id=1,
+        type="INCOME",
+        from_account_id=None,
+        to_account_id=1,
+        category_id=category_id,
+        title="Salario extra",
+        description=None,
+        amount=1000.0,
+        occurred_on=date(2026, 1, 2),
+    )
+
+    plan = classify(record, context)
+
+    assert (plan.category, plan.issues, plan.detail) == ("Ingresos > Salario", issues, "salario")
 
 
 # --- Import ----------------------------------------------------------------------------------
@@ -324,15 +292,17 @@ def test_a_second_run_skips_everything_already_imported(
     assert migrate(settings, legacy_path, config_path) == 0
 
     assert (table_counts(app), migrated_movements(app)) == first
-    first_line, second_line = capsys.readouterr().out.strip().splitlines()
-    assert first_line == (
+    report = (legacy_path.parent / "report.md").resolve()
+    assert capsys.readouterr().out.strip().splitlines() == [
         f"Legacy migration (committed): {LEGACY_COUNT} records: {CREATED_COUNT} created, "
-        f"0 already imported, {len(EXCLUDED_IDS)} excluded; 8 accounts (8 created)"
-    )
-    assert second_line == (
+        f"0 already imported, {len(EXCLUDED_IDS)} excluded; 8 accounts (8 created); "
+        "5 balance adjustments",
+        f"Report: {report}",
         f"Legacy migration (committed): {LEGACY_COUNT} records: 0 created, "
-        f"{CREATED_COUNT} already imported, {len(EXCLUDED_IDS)} excluded; 8 accounts (0 created)"
-    )
+        f"{CREATED_COUNT} already imported, {len(EXCLUDED_IDS)} excluded; 8 accounts "
+        "(0 created); 5 balance adjustments",
+        f"Report: {report}",
+    ]
 
 
 def test_new_legacy_records_are_imported_on_a_later_run(

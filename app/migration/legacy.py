@@ -29,6 +29,9 @@ class LegacyAccount:
     id: int
     name: str
     account_type: str
+    # Opening balance; on credit cards, the credit limit.
+    initial_balance: float
+    created_on: date | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +92,17 @@ def read_legacy(path: Path) -> LegacyData:
             )
         )
         accounts = tuple(
-            LegacyAccount(id=row["id"], name=row["name"], account_type=row["account_type"])
-            for row in connection.execute("SELECT id, name, account_type FROM accounts ORDER BY id")
+            LegacyAccount(
+                id=row["id"],
+                name=row["name"],
+                account_type=row["account_type"],
+                initial_balance=float(row["initial_balance"] or 0),
+                created_on=_parse_date(row["created_at"]),
+            )
+            for row in connection.execute(
+                "SELECT id, name, account_type, initial_balance, created_at FROM accounts "
+                "ORDER BY id"
+            )
         )
         categories = {
             row["id"]: row["name"]

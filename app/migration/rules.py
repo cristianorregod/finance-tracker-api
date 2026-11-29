@@ -590,25 +590,32 @@ class _Classifier:
 
     def _category(self, kind: TransactionKind) -> "_CategoryChoice":
         """Category of an income or expense: a title rule, else the mapped legacy category,
-        else the fallback."""
+        else the fallback. Problems with the legacy category are reported either way."""
         income = kind is TransactionKind.INCOME
-        fallbacks = self.config.fallback_categories
-        fallback = fallbacks.income if income else fallbacks.expense
+        wanted = CategoryKind.INCOME if income else CategoryKind.EXPENSE
+        legacy_name = self._legacy_category()
+        mapped = None
+        issues: tuple[Issue, ...] = ()
+        if legacy_name is None:
+            issues = (Issue.MISSING_CATEGORY,)
+        else:
+            mapped = self.config.category_map.get(legacy_name) or LEGACY_CATEGORY_MAP.get(
+                legacy_name
+            )
+            if mapped is not None and self.context.kind_of(mapped) is not wanted:
+                issues, mapped = (Issue.CATEGORY_KIND_MISMATCH,), None
+
         found = self._category_rule(kind)
         if found is not None:
             rule, keyword = found
             assert rule.category is not None
-            return _CategoryChoice(rule.category, keyword=keyword)
-        legacy_name = self._legacy_category()
-        if legacy_name is None:
-            return _CategoryChoice(fallback, issues=(Issue.MISSING_CATEGORY,))
-        mapped = self.config.category_map.get(legacy_name) or LEGACY_CATEGORY_MAP.get(legacy_name)
-        if mapped is None:
-            return _CategoryChoice(fallback, unmapped=legacy_name)
-        wanted = CategoryKind.INCOME if income else CategoryKind.EXPENSE
-        if self.context.kind_of(mapped) is not wanted:
-            return _CategoryChoice(fallback, issues=(Issue.CATEGORY_KIND_MISMATCH,))
-        return _CategoryChoice(mapped)
+            return _CategoryChoice(rule.category, issues=issues, keyword=keyword)
+        if mapped is not None:
+            return _CategoryChoice(mapped)
+        fallbacks = self.config.fallback_categories
+        fallback = fallbacks.income if income else fallbacks.expense
+        unmapped = legacy_name if not issues else None
+        return _CategoryChoice(fallback, issues=issues, unmapped=unmapped)
 
 
 class _CategoryChoice(NamedTuple):
@@ -624,10 +631,55 @@ def classify(record: LegacyTransaction, context: RuleContext) -> Plan:
     return _Classifier(record, context).classify()
 
 
-def first_rate_day(plans: Iterable[Plan], foreign_keys: set[str], cutoff: date) -> date:
+@dataclass(frozen=True, slots=True)
+class LegacyOpening:
+    """The initial balance of a legacy account that is not a credit card (a card's legacy
+    `initial_balance` was its credit limit)."""
+
+    spec: AccountSpec
+    on: date
+    # COP minor units, signed.
+    amount: int
+    exact_amount: bool
+
+
+def legacy_openings(
+    legacy: LegacyData, specs: Iterable[AccountSpec], plans: Iterable[Plan], cutoff: date
+) -> list[LegacyOpening]:
+    """Initial balances dated when the legacy account was created, or on its first movement
+    when that is earlier (some movements were back-dated)."""
+    first: dict[str, date] = {}
+    for plan in plans:
+        day = plan.record.occurred_on
+        if plan.excluded or day is None:
+            continue
+        for key in (plan.account, plan.from_account, plan.to_account):
+            if key is not None and (key not in first or day < first[key]):
+                first[key] = day
+    accounts = {account.id: account for account in legacy.accounts}
+    openings = []
+    for spec in specs:
+        source = accounts.get(spec.legacy_id) if spec.legacy_id is not None else None
+        if source is None or spec.type is AccountType.CREDIT_CARD:
+            continue
+        amount, exact = to_minor_units(source.initial_balance)
+        if amount == 0:
+            continue
+        days = [day for day in (source.created_on, first.get(spec.key)) if day is not None]
+        on = min(days) if days else cutoff
+        openings.append(LegacyOpening(spec=spec, on=on, amount=amount, exact_amount=exact))
+    return openings
+
+
+def first_rate_day(
+    plans: Iterable[Plan],
+    openings: Iterable[LegacyOpening],
+    foreign_keys: set[str],
+    cutoff: date,
+) -> date:
     """First day that needs a rate: the earliest movement touching a foreign-currency account,
     or the cutoff date (for its adjustments)."""
-    days = [cutoff]
+    days = [cutoff, *(o.on for o in openings if o.spec.key in foreign_keys)]
     for plan in plans:
         keys = {plan.account, plan.from_account, plan.to_account}
         if not plan.excluded and keys & foreign_keys and plan.record.occurred_on is not None:

@@ -1,6 +1,6 @@
 # Diseño Fase 3 — Migración de datos (ETL)
 
-Estado: **propuesta** (2026-11-29).
+Estado: **implementado** (2026-11-29). El corte está pendiente.
 
 Alcance: el ETL que copia la base vieja (SQLite, solo lectura) a la base nueva, el reporte de simulación, la conciliación de saldos y los pasos del corte. No se migran `budgets`, `budget_cycles` ni `recurring_expenses`: se rediseñan en la Fase 5.
 
@@ -33,6 +33,8 @@ El reporte debe quedar fuera del repositorio: el comando rechaza una ruta dentro
 | Efectivo | `cash` |
 | Inversiones | `investment` |
 
+El `initial_balance` viejo de las cuentas que no son tarjetas se migra como un "Saldo inicial" en la fecha de creación de la cuenta (o la de su primer movimiento, si es anterior). En las tarjetas era el cupo y se ignora.
+
 La configuración también declara cuentas nuevas (sin `legacy_id`). Una cuenta con saldo real cero puede marcarse `archive: true` y se archiva al final.
 
 **Movimientos.**
@@ -55,7 +57,7 @@ El título pasa a `description` y la descripción vieja a `notes`.
 
 **Pagos de deuda** (gastos sin destino en la categoría vieja "Debt Payments"), por título y en este orden:
 
-1. Costos financieros → gasto en Costos financieros: `interes` → Intereses; `seguro deudor`, `seguro de vida`, `seguro tarjeta` → Seguros deudores; `cuota de manejo`, `manejo` → Cuota de manejo; `4x1000`, `gmf` → 4x1000; `comision` → Comisiones.
+1. Costos financieros → gasto en Costos financieros: `interes` → Intereses; `deudor`, `seguro de vida`, `seguro tc`, `seguro tarjeta` → Seguros deudores; `manejo` → Cuota de manejo; `4x1000`, `gmf` → 4x1000; `comision` → Comisiones.
 2. Cuotas y abonos de créditos → gasto en Créditos. Las reglas de la configuración eligen la subcategoría (por ejemplo, Vehículo); si no, `cuota`, `abono`, `credito` o `prestamo` llevan a Créditos > Otros créditos.
 3. Las reglas de categoría por título de la configuración.
 4. La categoría de respaldo.
@@ -151,19 +153,19 @@ Se detectan y se listan sin corregirlas por intuición:
 | Ingreso o gasto sin categoría, o con una categoría del otro tipo | Importado con la categoría de respaldo |
 | Ingreso que entra a una tarjeta | Importado como ingreso |
 
-Lo excluido no se pierde: su efecto queda dentro del ajuste de conciliación de la cuenta. Un override por id permite decidir cada caso.
+Un problema de categoría se lista aunque una regla por título haya elegido la categoría. Lo excluido no se pierde: su efecto queda dentro del ajuste de conciliación de la cuenta. Un override por id permite decidir cada caso.
 
 ## 7. Reporte
 
 Markdown, con encabezados en español, escrito en la ruta de `--report` con permisos 600:
 
-- Resumen: conteos de origen = importados + ya existentes + excluidos, y los puntos que requieren revisión.
+- Resumen: control de conteos (origen = importados + ya importados + excluidos) y una lista de verificación con lo que requiere revisión.
 - Conteos por regla.
-- Por cuenta: saldo calculado, saldo real y ajuste.
+- Por cuenta: saldo calculado, saldo real, ajuste y si la cuenta es nueva o quedó archivada.
 - Patrimonio resultante.
-- Decisiones de ahorros sin destino y clasificación de cada pago de deuda.
-- Conversiones a USD con la TRM usada.
-- Categorías sin mapeo, montos no enteros y anomalías.
+- Decisiones de ahorros sin destino y clasificación de cada pago de deuda (resumen y detalle).
+- Recategorizaciones por título, conversiones de moneda con la TRM usada y overrides aplicados.
+- Categorías sin mapeo, montos no enteros, anomalías y cuentas candidatas a archivar (saldo cero y sin movimientos en 90 días).
 
 ## 8. Corte
 

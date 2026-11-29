@@ -3,10 +3,27 @@
 import copy
 import json
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 
-from tests.support import trm_quote
+from fastapi import FastAPI
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app import cli
+from app.accounts.infrastructure import AccountModel
+from app.categories.infrastructure import CategoryModel
+from app.core.config import Settings
+from app.currencies.infrastructure import ExchangeRateModel, SqlAlchemyExchangeRateRepository
+from app.currencies.service import TrmSyncService
+from app.identity.infrastructure import UserModel
+from app.migration.config import load_config
+from app.migration.infrastructure import build_migration_service
+from app.migration.legacy import read_legacy
+from app.migration.service import MigrationResult
+from app.transactions.infrastructure import TransactionModel
+from tests.support import FakeTrmSource, FrozenClock, trm_quote
 
 LEGACY_SCHEMA = """
 CREATE TABLE users (
@@ -42,13 +59,14 @@ CREATE TABLE transactions (
 # Not a real hash of anything: only its shape matters (the migration copies it as-is).
 LEGACY_PASSWORD_HASH = "$2b$12$" + "a" * 53
 
+# (id, name, type, initial balance): a card's initial balance was its credit limit.
 LEGACY_ACCOUNTS = [
-    (1, "Banco Demo", "Ahorros"),
-    (2, "Tarjeta Demo", "Tarjeta de credito"),
-    (3, "Billetera Demo", "Billetera Digital"),
-    (4, "Efectivo Demo", "Efectivo"),
-    (5, "Broker Demo", "Inversiones"),
-    (6, "Cuenta Vieja", "Ahorros"),
+    (1, "Banco Demo", "Ahorros", 0.0),
+    (2, "Tarjeta Demo", "Tarjeta de credito", 3_000_000.0),
+    (3, "Billetera Demo", "Billetera Digital", 0.0),
+    (4, "Efectivo Demo", "Efectivo", 20_000.0),
+    (5, "Broker Demo", "Inversiones", 0.0),
+    (6, "Cuenta Vieja", "Ahorros", 0.0),
 ]
 
 LEGACY_CATEGORIES = [
@@ -93,8 +111,8 @@ LEGACY_TRANSACTIONS: list[tuple[Any, ...]] = [
     (28, "TRANSFER", 1, None, None, "Ajuste saldo", 1_000.0, "2026-01-15"),
     (29, "TRANSFER", 3, 3, None, "Misma cuenta", 5_000.0, "2026-01-16"),
     (30, "EXPENSE", 1, None, 2, "Almuerzo", 12_345.5, "2026-01-16"),
-    (31, "INCOME", None, 6, 5, "Ingreso viejo", 10_000.0, "2025-12-01"),
-    (32, "EXPENSE", 6, None, 1, "Gasto viejo", 10_000.0, "2025-12-02"),
+    (31, "INCOME", None, 6, 5, "Ingreso viejo", 10_000.0, "2025-09-01"),
+    (32, "EXPENSE", 6, None, 1, "Gasto viejo", 10_000.0, "2025-09-02"),
     (33, "EXPENSE", 1, None, 1, "Duplicado", 1_000.0, "2026-01-17"),
 ]
 
@@ -175,8 +193,8 @@ def build_legacy_database(path: Path, transactions: list[tuple[Any, ...]] | None
             (LEGACY_PASSWORD_HASH, stamp, stamp),
         )
         connection.executemany(
-            "INSERT INTO accounts (id, name, initial_balance, account_type, created_at, "
-            "updated_at) VALUES (?, ?, 0, ?, ?, ?)",
+            "INSERT INTO accounts (id, name, account_type, initial_balance, created_at, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?)",
             [(*account, stamp, stamp) for account in LEGACY_ACCOUNTS],
         )
         connection.executemany("INSERT INTO categories (id, name) VALUES (?, ?)", LEGACY_CATEGORIES)
@@ -202,3 +220,94 @@ def write_config(path: Path, **changes: Any) -> Path:
     config.update(changes)
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def migrate(
+    settings: Settings,
+    legacy: Path,
+    config: Path,
+    *extra: str,
+    source: FakeTrmSource | None = None,
+    report: Path | None = None,
+) -> int:
+    """Run the CLI command; the report goes next to the legacy file unless given."""
+    report = report or legacy.parent / "report.md"
+    return cli.main(
+        [
+            "migrate-legacy",
+            "--source",
+            str(legacy),
+            "--config",
+            str(config),
+            "--report",
+            str(report),
+            *extra,
+        ],
+        settings=settings,
+        trm_source=source or FakeTrmSource(TRM_QUOTES),
+    )
+
+
+def run_service(app: FastAPI, legacy: Path, config: Path, clock: FrozenClock) -> MigrationResult:
+    with app.state.session_factory() as session:
+
+        def sync(start: date, end: date) -> str:
+            TrmSyncService(
+                rates=SqlAlchemyExchangeRateRepository(session),
+                source=FakeTrmSource(TRM_QUOTES),
+                clock=clock,
+            ).sync(start, end)
+            return "synced"
+
+        service = build_migration_service(
+            session, clock, default_timezone="America/Bogota", sync_rates=sync
+        )
+        result = service.run(read_legacy(legacy), load_config(config))
+        session.commit()
+    return result
+
+
+def category_paths(session: Session) -> dict[int, str]:
+    rows = list(session.scalars(select(CategoryModel)))
+    names = {row.id: row.name for row in rows}
+    return {
+        row.id: row.name if row.parent_id is None else f"{names[row.parent_id]} > {row.name}"
+        for row in rows
+    }
+
+
+def migrated_movements(app: FastAPI) -> dict[str, tuple[str, dict[str, int], str | None]]:
+    """Movements imported from legacy records (opening and reconciliation adjustments, whose
+    source refs have a prefix, are left out)."""
+    with app.state.session_factory() as session:
+        paths = category_paths(session)
+        accounts = {row.id: row.name for row in session.scalars(select(AccountModel))}
+        rows = session.scalars(
+            select(TransactionModel).where(
+                TransactionModel.source == "migration",
+                TransactionModel.source_ref.not_like("%:%"),
+            )
+        )
+        return {
+            row.source_ref or "": (
+                row.kind,
+                {accounts[entry.account_id]: entry.amount for entry in row.entries},
+                paths.get(row.category_id) if row.category_id is not None else None,
+            )
+            for row in rows
+        }
+
+
+def table_counts(app: FastAPI) -> dict[str, int]:
+    models = {
+        "users": UserModel,
+        "accounts": AccountModel,
+        "categories": CategoryModel,
+        "transactions": TransactionModel,
+        "exchange_rates": ExchangeRateModel,
+    }
+    with app.state.session_factory() as session:
+        return {
+            name: session.scalar(select(func.count()).select_from(model)) or 0
+            for name, model in models.items()
+        }

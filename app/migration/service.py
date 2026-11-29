@@ -2,7 +2,8 @@
 
 Every movement is created with ``TransactionService`` (``source=migration``, ``source_ref`` =
 legacy id), so the ledger rules apply exactly as in the API. Records whose ``source_ref``
-already exists are skipped, which makes a re-run a no-op.
+already exists are skipped, which makes a re-run a no-op. Finally, one adjustment per account
+on the cutoff date makes every computed balance equal the real one from the settings.
 """
 
 from collections.abc import Callable, Iterable, Mapping
@@ -16,6 +17,7 @@ from app.accounts.domain import Account, normalize_name
 from app.accounts.service import AccountInput, AccountService
 from app.categories.domain import Category
 from app.core.clock import Clock, is_valid_timezone
+from app.core.errors import DomainError
 from app.currencies.domain import (
     DEFAULT_BASE_CURRENCY,
     Currency,
@@ -34,15 +36,21 @@ from app.migration.rules import (
     AccountSpec,
     CategoryTree,
     Issue,
+    LegacyOpening,
     Plan,
     RuleContext,
     classify,
     first_rate_day,
+    legacy_openings,
     resolve_accounts,
 )
+from app.reports.domain import NetWorth
+from app.reports.service import ReportService
 from app.transactions.domain import (
     MAX_DESCRIPTION_LENGTH,
     MAX_NOTES_LENGTH,
+    OPENING_BALANCE_DESCRIPTION,
+    Transaction,
     TransactionKind,
     TransactionSource,
 )
@@ -55,6 +63,7 @@ RateSync = Callable[[date, date], str]
 # "rate on or before" lookup always finds one.
 RATE_LOOKBACK_DAYS = 7
 UNTITLED_DESCRIPTION = "(sin título)"
+RECONCILIATION_DESCRIPTION = "Ajuste de conciliación"
 
 
 class CategoryLister(Protocol):
@@ -64,6 +73,10 @@ class CategoryLister(Protocol):
 class MigrationLedger(Protocol):
     def source_refs(self, user_id: int) -> set[str]:
         """``source_ref`` of every migrated transaction of the user."""
+        ...
+
+    def find_id(self, user_id: int, source_ref: str) -> int | None:
+        """Id of the migrated transaction with this ``source_ref``, if any."""
         ...
 
 
@@ -92,10 +105,47 @@ class RecordOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class OpeningOutcome:
+    opening: LegacyOpening
+    status: Status
+    conversion: Conversion | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class AccountOutcome:
     spec: AccountSpec
     account: Account
     created: bool
+
+
+class AdjustmentAction(StrEnum):
+    CREATED = "created"
+    UPDATED = "updated"
+    UNCHANGED = "unchanged"
+    REMOVED = "removed"
+    NOT_NEEDED = "not_needed"
+
+
+@dataclass(frozen=True, slots=True)
+class Reconciliation:
+    """How an account's computed balance was brought to its real balance."""
+
+    outcome: AccountOutcome
+    # Balance of the migrated movements, without the adjustment.
+    computed: Money
+    real: Money
+    # Balance after the adjustment (always equal to `real`).
+    final: Money
+    action: AdjustmentAction
+    archived: bool
+
+    @property
+    def adjustment(self) -> Money:
+        return self.real - self.computed
+
+    @property
+    def description(self) -> str:
+        return adjustment_description(self.outcome.spec)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,13 +153,60 @@ class MigrationResult:
     cutoff: date
     user_created: bool
     accounts: tuple[AccountOutcome, ...]
+    # Initial balances of legacy accounts.
+    openings: tuple[OpeningOutcome, ...]
     records: tuple[RecordOutcome, ...]
+    reconciliations: tuple[Reconciliation, ...]
+    # None when it could not be computed; `net_worth_error` then says why.
+    net_worth: NetWorth | None
+    net_worth_error: str | None
     # Summary of the rate sync, None when no account uses a foreign currency.
     rates: str | None
     skipped_tables: Mapping[str, int]
 
     def count(self, status: Status) -> int:
         return sum(1 for record in self.records if record.status is status)
+
+    @property
+    def adjustments(self) -> int:
+        return sum(1 for item in self.reconciliations if item.adjustment.amount != 0)
+
+
+def reconciliation_ref(account_id: int) -> str:
+    return f"reconcile:{account_id}"
+
+
+def opening_ref(legacy_account_id: int) -> str:
+    return f"opening:{legacy_account_id}"
+
+
+def adjustment_description(spec: AccountSpec) -> str:
+    """New accounts start with a "Saldo inicial"; legacy ones get a reconciliation."""
+    return OPENING_BALANCE_DESCRIPTION if spec.is_new else RECONCILIATION_DESCRIPTION
+
+
+class _ArchivedAccounts:
+    """Archived accounts accept no new movements: the migration reopens the ones it has to
+    write to and archives them again at the end."""
+
+    def __init__(self, service: AccountService, user_id: int, accounts: Iterable[Account]) -> None:
+        self._service = service
+        self._user_id = user_id
+        self.archived = {account.id for account in accounts if account.is_archived}
+        self.reopened: set[int] = set()
+
+    def reopen(self, account_ids: Iterable[int | None]) -> None:
+        for account_id in account_ids:
+            if account_id is not None and account_id in self.archived:
+                self._service.unarchive_account(self._user_id, account_id)
+                self.archived.discard(account_id)
+                self.reopened.add(account_id)
+
+    def archive(self, account_ids: Iterable[int]) -> None:
+        for account_id in {*account_ids, *self.reopened}:
+            if account_id not in self.archived:
+                self._service.archive_account(self._user_id, account_id)
+                self.archived.add(account_id)
 
 
 def convert_from_cop(cop: Money, rate: Decimal, target: Currency) -> Money:
@@ -138,6 +235,7 @@ class MigrationService:
         categories: CategoryLister,
         accounts: AccountService,
         transactions: TransactionService,
+        reports: ReportService,
         rates: ExchangeRateService,
         ledger: MigrationLedger,
         sync_rates: RateSync,
@@ -149,6 +247,7 @@ class MigrationService:
         self._categories = categories
         self._accounts = accounts
         self._transactions = transactions
+        self._reports = reports
         self._rates = rates
         self._ledger = ledger
         self._sync_rates = sync_rates
@@ -162,6 +261,7 @@ class MigrationService:
         tree.check(config)
         accounts = self._accounts_for(user.id, specs)
         by_key = {outcome.spec.key: outcome.account for outcome in accounts}
+        archived = _ArchivedAccounts(self._accounts, user.id, by_key.values())
 
         context = RuleContext(
             config=config,
@@ -171,21 +271,38 @@ class MigrationService:
             kind_of=tree.kind_of,
         )
         plans = [classify(record, context) for record in legacy.transactions]
+        openings = legacy_openings(legacy, specs, plans, config.cutoff_date)
 
         rates = None
         foreign = {spec.key for spec in specs if spec.currency != LEGACY_CURRENCY}
         if foreign:
-            first_day = first_rate_day(plans, foreign, config.cutoff_date)
+            first_day = first_rate_day(plans, openings, foreign, config.cutoff_date)
             start = first_day - timedelta(days=RATE_LOOKBACK_DAYS)
             rates = self._sync_rates(start, config.cutoff_date)
 
         existing = self._ledger.source_refs(user.id)
-        records = tuple(self._import(user.id, plan, by_key, tree, existing) for plan in plans)
+        opening_outcomes = tuple(
+            self._import_opening(user.id, opening, by_key, existing, archived)
+            for opening in openings
+        )
+        records = tuple(
+            self._import(user.id, plan, by_key, tree, existing, archived) for plan in plans
+        )
+        reconciliations = self._reconcile(user.id, accounts, config.cutoff_date, archived)
+        net_worth, net_worth_error = None, None
+        try:
+            net_worth = self._reports.net_worth(user.id)
+        except DomainError as exc:
+            net_worth_error = exc.message
         return MigrationResult(
             cutoff=config.cutoff_date,
             user_created=user_created,
             accounts=tuple(accounts),
+            openings=opening_outcomes,
             records=records,
+            reconciliations=reconciliations,
+            net_worth=net_worth,
+            net_worth_error=net_worth_error,
             rates=rates,
             skipped_tables=dict(legacy.skipped_tables),
         )
@@ -265,6 +382,7 @@ class MigrationService:
         accounts: Mapping[str, Account],
         tree: CategoryTree,
         existing: set[str],
+        archived: _ArchivedAccounts,
     ) -> RecordOutcome:
         if plan.excluded:
             return RecordOutcome(plan=plan, status=Status.EXCLUDED, issues=plan.issues)
@@ -278,10 +396,44 @@ class MigrationService:
             return RecordOutcome(
                 plan=plan, status=Status.EXISTING, issues=plan.issues, conversion=conversion
             )
+        archived.reopen((data.account_id, data.from_account_id, data.to_account_id))
         self._transactions.create_transaction(user_id, data, source=TransactionSource.MIGRATION)
         return RecordOutcome(
             plan=plan, status=Status.CREATED, issues=plan.issues, conversion=conversion
         )
+
+    def _import_opening(
+        self,
+        user_id: int,
+        opening: LegacyOpening,
+        accounts: Mapping[str, Account],
+        existing: set[str],
+        archived: _ArchivedAccounts,
+    ) -> OpeningOutcome:
+        """A legacy initial balance becomes a "Saldo inicial" adjustment on its date."""
+        assert opening.spec.legacy_id is not None
+        account = accounts[opening.spec.key]
+        cop = Money(opening.amount, LEGACY_CURRENCY)
+        money, conversion = self._in_currency(cop, account.currency, opening.on)
+        ref = opening_ref(opening.spec.legacy_id)
+        if money.amount == 0:
+            return OpeningOutcome(opening=opening, status=Status.EXCLUDED, conversion=conversion)
+        if ref in existing:
+            return OpeningOutcome(opening=opening, status=Status.EXISTING, conversion=conversion)
+        archived.reopen([account.id])
+        self._transactions.create_transaction(
+            user_id,
+            TransactionInput(
+                kind=TransactionKind.ADJUSTMENT,
+                amount=money.to_decimal_string(),
+                description=OPENING_BALANCE_DESCRIPTION,
+                occurred_on=opening.on,
+                account_id=account.id,
+                source_ref=ref,
+            ),
+            source=TransactionSource.MIGRATION,
+        )
+        return OpeningOutcome(opening=opening, status=Status.CREATED, conversion=conversion)
 
     def _input(
         self, plan: Plan, accounts: Mapping[str, Account], tree: CategoryTree
@@ -333,6 +485,113 @@ class MigrationService:
             account_id=account.id,
             category_id=category_id,
         ), conversion
+
+    # --- Reconciliation -------------------------------------------------------------------
+
+    def _reconcile(
+        self,
+        user_id: int,
+        accounts: Iterable[AccountOutcome],
+        cutoff: date,
+        archived: _ArchivedAccounts,
+    ) -> tuple[Reconciliation, ...]:
+        """One adjustment per account on the cutoff date so its balance equals the real one.
+
+        The adjustment is identified by account (``reconcile:<id>``) and recomputed on every
+        run: it is created, updated or removed as the history or the real balance change.
+        """
+        outcomes = list(accounts)
+        balances = self._reports.account_balances(user_id, [o.account for o in outcomes])
+        actions = []
+        for outcome in outcomes:
+            account = outcome.account
+            existing = self._adjustment(user_id, account.id)
+            current = existing.entries[0].amount if existing is not None else 0
+            computed = balances[account.id].balance - Money(current, outcome.spec.currency)
+            needed = outcome.spec.real_balance - computed
+            action = self._apply_adjustment(
+                user_id,
+                account.id,
+                existing,
+                needed,
+                cutoff,
+                adjustment_description(outcome.spec),
+                archived,
+            )
+            actions.append((outcome, computed, action))
+
+        final = self._reports.account_balances(user_id, [o.account for o in outcomes])
+        mismatched = [
+            o.spec.key for o in outcomes if final[o.account.id].balance != o.spec.real_balance
+        ]
+        if mismatched:
+            raise MigrationError(f"Balances still differ after reconciling: {mismatched}")
+        archived.archive(o.account.id for o in outcomes if o.spec.archive)
+        return tuple(
+            Reconciliation(
+                outcome=outcome,
+                computed=computed,
+                real=outcome.spec.real_balance,
+                final=final[outcome.account.id].balance,
+                action=action,
+                archived=outcome.account.id in archived.archived,
+            )
+            for outcome, computed, action in actions
+        )
+
+    def _adjustment(self, user_id: int, account_id: int) -> Transaction | None:
+        transaction_id = self._ledger.find_id(user_id, reconciliation_ref(account_id))
+        if transaction_id is None:
+            return None
+        return self._transactions.get_transaction(user_id, transaction_id)
+
+    def _apply_adjustment(
+        self,
+        user_id: int,
+        account_id: int,
+        existing: Transaction | None,
+        needed: Money,
+        cutoff: date,
+        description: str,
+        archived: _ArchivedAccounts,
+    ) -> AdjustmentAction:
+        if needed.amount == 0:
+            if existing is None:
+                return AdjustmentAction.NOT_NEEDED
+            self._transactions.delete_transaction(user_id, existing.id)
+            return AdjustmentAction.REMOVED
+        if existing is None:
+            archived.reopen([account_id])
+            self._transactions.create_transaction(
+                user_id,
+                TransactionInput(
+                    kind=TransactionKind.ADJUSTMENT,
+                    amount=needed.to_decimal_string(),
+                    description=description,
+                    occurred_on=cutoff,
+                    account_id=account_id,
+                    source_ref=reconciliation_ref(account_id),
+                ),
+                source=TransactionSource.MIGRATION,
+            )
+            return AdjustmentAction.CREATED
+        unchanged = (
+            existing.entries[0].amount == needed.amount
+            and existing.occurred_on == cutoff
+            and existing.description == description
+        )
+        if unchanged:
+            return AdjustmentAction.UNCHANGED
+        self._transactions.update_transaction(
+            user_id,
+            existing.id,
+            {
+                "amount": needed.to_decimal_string(),
+                "occurred_on": cutoff,
+                "description": description,
+            },
+        )
+        return AdjustmentAction.UPDATED
 
     def _in_currency(self, cop: Money, code: str, on: date) -> tuple[Money, Conversion | None]:
         currency = get_currency(code)

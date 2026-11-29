@@ -6,7 +6,7 @@ Usage::
     python -m app.cli fx sync-trm --from YYYY-MM-DD --to YYYY-MM-DD
     python -m app.cli fx recalculate-base --currency USD --from YYYY-MM-DD [--to YYYY-MM-DD]
     python -m app.cli categories seed-defaults
-    python -m app.cli migrate-legacy --source FILE --config FILE [--dry-run]
+    python -m app.cli migrate-legacy --source FILE --config FILE --report FILE [--dry-run]
 
 The password is prompted (with confirmation) via getpass, or read from standard input with
 ``--password-stdin`` for non-interactive use.
@@ -39,6 +39,7 @@ from app.identity.service import UserService
 from app.migration.config import load_config
 from app.migration.infrastructure import build_migration_service
 from app.migration.legacy import read_legacy
+from app.migration.report import check_report_path, render_report, write_report
 from app.migration.service import MigrationResult, Status
 from app.transactions.api import build_transaction_service
 
@@ -104,6 +105,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     migrate.add_argument("--source", type=Path, required=True, help="Legacy SQLite file.")
     migrate.add_argument("--config", type=Path, required=True, help="Migration settings (JSON).")
+    migrate.add_argument(
+        "--report",
+        type=Path,
+        required=True,
+        help="Markdown report to write (mode 600). Must be outside the repository.",
+    )
     migrate.add_argument(
         "--dry-run",
         action="store_true",
@@ -222,11 +229,12 @@ def _migration_summary(result: MigrationResult, *, dry_run: bool) -> str:
         f"Legacy migration ({mode}): {len(result.records)} records: "
         f"{result.count(Status.CREATED)} created, {result.count(Status.EXISTING)} already "
         f"imported, {result.count(Status.EXCLUDED)} excluded; {len(result.accounts)} accounts "
-        f"({created_accounts} created)"
+        f"({created_accounts} created); {result.adjustments} balance adjustments"
     )
 
 
 def _migrate_legacy(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
+    report_path = check_report_path(args.report)
     legacy = read_legacy(args.source)
     config = load_config(args.config)
     clock = SystemClock()
@@ -238,7 +246,9 @@ def _migrate_legacy(args: argparse.Namespace, settings: Settings, source: TrmSou
             sync_rates=lambda start, end: _sync_trm_range(session, source, clock, start, end),
         )
         result = service.run(legacy, config)
-    return _migration_summary(result, dry_run=args.dry_run)
+    # Written once the transaction is committed (or rolled back, in a dry run).
+    write_report(report_path, render_report(result, dry_run=args.dry_run, generated_at=clock.now()))
+    return f"{_migration_summary(result, dry_run=args.dry_run)}\nReport: {report_path}"
 
 
 def main(
