@@ -41,6 +41,8 @@ class TransactionSource(StrEnum):
     QUICK_ENTRY = "quick_entry"
     API = "api"
     MIGRATION = "migration"
+    # Confirmed occurrence of a recurrence; source_ref is "<recurrence id>:<due date>".
+    RECURRENCE = "recurrence"
 
 
 @dataclass(frozen=True, slots=True)

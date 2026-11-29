@@ -23,6 +23,7 @@ from app.health import router as health_router
 from app.identity.api import router as identity_router
 from app.loans.api import router as loans_router
 from app.quick_entries.api import router as quick_entries_router
+from app.recurrences.api import router as recurrences_router
 from app.reports.api import router as reports_router
 from app.transactions.api import router as transactions_router
 
@@ -77,6 +78,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
     app.include_router(funds_router)
     app.include_router(goals_router)
     app.include_router(loans_router)
+    app.include_router(recurrences_router)
     return app
 
 

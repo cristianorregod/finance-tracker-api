@@ -18,6 +18,7 @@ IDENTITY_REVISION = "09a60270aa18"
 CURRENCIES_REVISION = "d87584a7bb39"
 TRANSACTIONS_REVISION = "71a045d6dfc5"
 API_KEYS_REVISION = "c0ad319ddc77"
+LOANS_REVISION = "3514ef070f4e"
 
 
 def _alembic_config(settings: Settings) -> Config:
@@ -56,6 +57,8 @@ def test_migrations_match_models_and_downgrade_cleanly(tmp_path: Path) -> None:
                 "fund_categories",
                 "goals",
                 "loans",
+                "recurrences",
+                "recurrence_occurrences",
             }
 
         command.downgrade(config, "base")
@@ -162,5 +165,46 @@ def test_existing_accounts_start_without_aliases(tmp_path: Path) -> None:
         with engine.connect() as connection:
             aliases = connection.scalar(text("SELECT aliases FROM accounts"))
         assert aliases == "[]"
+    finally:
+        engine.dispose()
+
+
+def _insert_transaction(connection: Connection, source: str) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO transactions (user_id, kind, occurred_on, description, source, "
+            "created_at, updated_at) VALUES (1, 'adjustment', '2026-11-30', 'x', :source, "
+            "'2026-11-30 00:00:00', '2026-11-30 00:00:00')"
+        ),
+        {"source": source},
+    )
+
+
+def test_recurrence_source_is_accepted_after_upgrading(tmp_path: Path) -> None:
+    settings = build_settings(database_url=f"sqlite:///{tmp_path / 'migrations.db'}")
+    config = _alembic_config(settings)
+    engine = create_db_engine(settings)
+
+    try:
+        command.upgrade(config, LOANS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (email, name, password_hash, role, timezone, is_active, "
+                    "base_currency, created_at, updated_at) VALUES ('old@example.com', 'Old', "
+                    "'x', 'USER', 'America/Bogota', 1, 'COP', '2026-01-01 00:00:00', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            _insert_transaction(connection, "manual")
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            _insert_transaction(connection, "recurrence")
+
+        command.upgrade(config, "head")
+
+        with engine.begin() as connection:
+            _insert_transaction(connection, "recurrence")
+            sources = connection.scalars(text("SELECT source FROM transactions ORDER BY id")).all()
+        assert sources == ["manual", "recurrence"]
     finally:
         engine.dispose()
