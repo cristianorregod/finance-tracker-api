@@ -1,6 +1,6 @@
 # Diseño Fase 5 — Planificación
 
-Estado: propuesta (pendiente de aprobación).
+Estado: aprobado (2026-11-29).
 
 Alcance: presupuestos por periodo, fondos vinculados a categorías, metas, fichas de crédito, recurrentes y próximos pagos, con sus reportes y pantallas. Cierra dos vacíos de la Fase 2: la serie de gasto diario y el saldo de corte de las tarjetas.
 
@@ -138,7 +138,8 @@ disponible = saldo del fondo antes del primer vínculo
 - **Aportes netos:** transferencias recibidas, ingresos y ajustes (±) del fondo, menos transferencias a cuentas de activo. **Las transferencias del fondo a una tarjeta no cuentan**: pagan gasto ya descontado.
 - **Gasto del fondo:** gasto en categorías vinculadas desde cualquier cuenta (dentro de las fechas de cada vínculo), más el gasto desde el propio fondo en otras categorías.
 - **Vista por periodo:** disponible al inicio del periodo + aportes del periodo − gasto del periodo. Se arranca del **disponible**, no del saldo: la tarjeta suele pagarse en el periodo siguiente, y con el saldo esas compras desaparecerían (4.2, paso 5).
-- **Control:** `por pagar = saldo − disponible = gasto vinculado con otras cuentas − pagos del fondo a tarjetas`. Es lo que hay que transferir al pagar el extracto. Si es negativo, el fondo pagó de más y se avisa.
+- **Control:** `por pagar = saldo − disponible = gasto vinculado con otras cuentas − pagos del fondo a tarjetas`. Incluye compras posteriores al corte. Si es negativo, el fondo pagó de más y se avisa.
+- **Por pagar del extracto, por tarjeta:** gasto vinculado del fondo con esa tarjeta hasta su último corte − pagos del fondo a esa tarjeta. Es lo que hay que transferir desde el fondo al pagar ese extracto; cuando una tarjeta tiene compras de varios fondos, cada fondo muestra su parte (en 4.2, paso 6: 550.000).
 - "Conciliar saldo" (rendimientos) mueve saldo y disponible por igual.
 
 **Metas**
@@ -273,7 +274,7 @@ Crear o editar la ficha no cambia ningún saldo ni el patrimonio.
 | `POST …/{due_on}/skip` · `DELETE …/{due_on}` | Omite o deshace | `transactions:write` |
 | `GET /reports/budget-status?on=` | Periodo (`inherited_from`), totales, `pace_diff`, líneas con límite, gastado, ritmo de hoy y fondo, sin presupuestar, quincenas y `planned_by_day` | `reports:read` |
 | `GET /reports/daily-spending?from&to` | Gasto neto diario y acumulado, máx. 92 días (vacío de la Fase 2) | `reports:read` |
-| `GET /reports/funds?on=` | Saldo, disponible, por pagar y vista del periodo por fondo | `reports:read` |
+| `GET /reports/funds?on=` | Saldo, disponible, por pagar, por pagar del extracto por tarjeta y vista del periodo por fondo | `reports:read` |
 | `GET /reports/card-statements` | Corte, saldo al corte, abonos, a pagar, fecha límite y ciclo en curso (vacío de la Fase 2) | `reports:read` |
 | `GET /reports/upcoming?days=30` | Recurrentes (con `match`) y pagos de tarjeta, por fecha | `reports:read` |
 
@@ -315,11 +316,13 @@ Commits por unidad de trabajo con su migración y pruebas; un PR de más de ~400
 
 **Frontend** (tipos regenerados donde haga falta): (1) `feat(nav)` Presupuestos en la barra · (2) `feat(budgets)` Presupuestos y sus ajustes · (3) `feat(dashboard)` Inicio con ritmo del presupuesto · (4) `feat(accounts)` disponible de fondos y extracto de tarjetas · (5) `feat(goals)` Metas · (6) `feat(loans)` Créditos · (7) `feat(upcoming)` Próximos pagos.
 
-## 9. Decisiones por confirmar
+## 9. Decisiones confirmadas
 
-1. **Inicio del periodo.** (a) Mes calendario: coincide con extractos, `cash-flow` y los reportes mensuales de la Fase 6. (b) Día de pago: alinea entradas y salidas, pero parte el mes frente a esos reportes. **Recomendación:** construir el día configurable (es barato con periodos guardados) y usar el día 1; con salario quincenal (15 y último día), el mes ya empieza justo después de un pago.
-2. **Líneas por categoría o grupo.** (a) Solo categoría, como el prototipo: simple, pero muchas líneas pequeñas. (b) Ambas, exclusivas por grupo: flexible y sin conteo doble. (c) Ambas, con el grupo como bolsa del resto: más flexible pero ambiguo. **Recomendación:** (b).
-3. **Línea vinculada a un fondo.** (a) Conserva su monto y muestra el disponible: dos números claros, plan y dinero. (b) Su límite es el dinero del fondo: un número, pero salta con cada aporte, y en fondos que acumulan para el mes siguiente (arriendo) inflaría el presupuesto y el ritmo. **Recomendación:** (a).
-4. **Recurrentes.** (a) Próximos calculados con confirmación de un toque y coincidencia: el libro solo tiene lo que pasó. (b) Crear el movimiento en la fecha: requiere cron y registra lo que no pasó o cambió de monto. (c) Filas pendientes en el libro: todo reporte tendría que excluirlas. **Recomendación:** (a).
-5. **Cuotas pagadas.** (a) Por calendario con verificación del mes: coincide con el banco y detecta el olvido. (b) Contar gastos de la categoría: falla con abonos extra, cuotas tardías o adelantadas y el historial migrado. **Recomendación:** (a).
-6. **Arrastre.** (a) Apagado por defecto; al activarlo arrastra sobrante y faltante. (b) Solo sobrante: esconde los excesos. (c) Encendido por defecto: meses viejos moverían los límites de hoy sin decidirlo. **Recomendación:** (a); para ahorrar por categoría están los fondos.
+Aprobadas por el dueño el 2026-11-29, con la recomendación de cada una:
+
+1. **Inicio del periodo:** mes calendario (día 1) con vista por quincena; el día de inicio queda configurable.
+2. **Líneas por categoría o grupo:** ambas, exclusivas dentro de un grupo en un mismo periodo.
+3. **Línea vinculada a un fondo:** conserva su propio monto y muestra al lado el disponible del fondo.
+4. **Recurrentes:** próximos calculados, confirmación de un toque y coincidencia con lo ya registrado; el libro nunca guarda filas pendientes.
+5. **Cuotas pagadas:** por calendario, con verificación de que la cuota del mes está registrada.
+6. **Arrastre:** apagado por defecto; al activarlo en una categoría arrastra sobrante y faltante.
