@@ -11,6 +11,7 @@ from app.core.clock import Clock, SystemClock
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.errors import register_exception_handlers
+from app.currencies.api import router as currencies_router
 from app.health import router as health_router
 from app.identity.api import router as identity_router
 
@@ -50,6 +51,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
 
     app.include_router(health_router)
     app.include_router(identity_router)
+    app.include_router(currencies_router)
     return app
 
 

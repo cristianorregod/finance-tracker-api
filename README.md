@@ -64,6 +64,16 @@ uv run python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--t
 echo "$PASSWORD" | uv run python -m app.cli create-user --email E --name N --password-stdin
 ```
 
+## Exchange rates
+
+Rates are public data shared by every user, quoted in COP per unit of the foreign currency.
+The official TRM (COP per USD) comes from the datos.gov.co open-data portal. The sync is
+idempotent and never overwrites a rate entered manually with `PUT /v1/exchange-rates/...`.
+
+```bash
+uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
+```
+
 ## API (v1)
 
 | Method | Path | Auth | Purpose |
@@ -74,6 +84,11 @@ echo "$PASSWORD" | uv run python -m app.cli create-user --email E --name N --pas
 | `POST` | `/v1/auth/logout` | — | Revokes the session behind a refresh token |
 | `GET` | `/v1/me` | Bearer | Current user |
 | `POST` | `/v1/users` | Bearer, admin | Creates a user |
+| `GET` | `/v1/exchange-rates?currency&from&to` | Bearer | Exchange rates (COP per unit), newest first |
+| `PUT` | `/v1/exchange-rates/{currency}/{date}` | Bearer, admin | Sets a manual rate for a day |
+
+Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
+as integers in minor units (COP and USD use 2 decimals).
 
 Errors always use the same shape: `{"error": {"code": "...", "message": "..."}}`. Validation
 errors (422) also include `details`.
@@ -88,6 +103,7 @@ app/
   core/        config, database, errors, security, clock (shared building blocks)
   identity/    users and auth: domain.py (model + ports), service.py (use cases),
                infrastructure.py (SQLAlchemy), api.py (HTTP)
+  currencies/  currency registry, Money, exchange rates and the TRM sync (trm.py)
   health.py    GET /health
   main.py      create_app() factory
   cli.py       admin commands

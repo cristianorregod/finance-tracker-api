@@ -3,6 +3,7 @@
 Usage::
 
     python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--timezone TZ]
+    python -m app.cli fx sync-trm --from YYYY-MM-DD --to YYYY-MM-DD
 
 The password is prompted (with confirmation) via getpass, or read from standard input with
 ``--password-stdin`` for non-interactive use.
@@ -11,14 +12,21 @@ The password is prompted (with confirmation) via getpass, or read from standard 
 import argparse
 import getpass
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from datetime import date
 
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from app.core.clock import SystemClock
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.errors import DomainError
+from app.currencies.domain import ExchangeRateSourceError, TrmSource
+from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
+from app.currencies.service import TrmSyncService
+from app.currencies.trm import DatosGovTrmSource
 from app.identity.domain import Role
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.identity.service import UserService
@@ -26,6 +34,13 @@ from app.identity.service import UserService
 
 class CommandError(Exception):
     """A user-facing failure: printed to stderr, exit code 1."""
+
+
+def _iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a YYYY-MM-DD date, got {value!r}") from exc
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -46,7 +61,33 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Read the password from the first line of standard input instead of prompting.",
     )
+
+    fx = commands.add_parser("fx", help="Exchange rate commands.")
+    fx_commands = fx.add_subparsers(dest="fx_command", required=True)
+    sync_trm = fx_commands.add_parser(
+        "sync-trm",
+        help="Import the official COP/USD TRM from datos.gov.co. Manual rates are kept.",
+    )
+    sync_trm.add_argument("--from", dest="start", type=_iso_date, required=True)
+    sync_trm.add_argument("--to", dest="end", type=_iso_date, required=True)
     return parser
+
+
+@contextmanager
+def _session(settings: Settings) -> Iterator[Session]:
+    """A session committed on success, with database errors turned into a CommandError."""
+    engine = create_db_engine(settings)
+    try:
+        with create_session_factory(engine)() as session:
+            yield session
+            session.commit()
+    except OperationalError as exc:
+        raise CommandError(
+            "Database error. Is DATABASE_URL correct and is the schema migrated "
+            "(`alembic upgrade head`)?"
+        ) from exc
+    finally:
+        engine.dispose()
 
 
 def _read_password(from_stdin: bool) -> str:
@@ -60,37 +101,50 @@ def _read_password(from_stdin: bool) -> str:
 
 def _create_user(args: argparse.Namespace, settings: Settings) -> str:
     password = _read_password(args.password_stdin)
-    engine = create_db_engine(settings)
-    try:
-        with create_session_factory(engine)() as session:
-            service = UserService(
-                users=SqlAlchemyUserRepository(session),
-                clock=SystemClock(),
-                default_timezone=settings.default_timezone,
-            )
-            user = service.create_user(
-                email=args.email,
-                name=args.name,
-                password=password,
-                role=Role(args.role),
-                timezone=args.timezone,
-            )
-            session.commit()
-    except OperationalError as exc:
-        raise CommandError(
-            "Database error. Is DATABASE_URL correct and is the schema migrated "
-            "(`alembic upgrade head`)?"
-        ) from exc
-    finally:
-        engine.dispose()
+    with _session(settings) as session:
+        service = UserService(
+            users=SqlAlchemyUserRepository(session),
+            clock=SystemClock(),
+            default_timezone=settings.default_timezone,
+        )
+        user = service.create_user(
+            email=args.email,
+            name=args.name,
+            password=password,
+            role=Role(args.role),
+            timezone=args.timezone,
+        )
     return f"Created user {user.id} <{user.email}> with role {user.role.value}"
 
 
-def main(argv: Sequence[str] | None = None, *, settings: Settings | None = None) -> int:
+def _sync_trm(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
+    with _session(settings) as session:
+        service = TrmSyncService(
+            rates=SqlAlchemyExchangeRateRepository(session), source=source, clock=SystemClock()
+        )
+        try:
+            result = service.sync(args.start, args.end)
+        except ExchangeRateSourceError as exc:
+            raise CommandError(f"Could not fetch the TRM: {exc}") from exc
+    return (
+        f"TRM {args.start.isoformat()}..{args.end.isoformat()}: {result.inserted} inserted, "
+        f"{result.updated} updated, {result.unchanged} unchanged, "
+        f"{result.kept_manual} manual rates kept"
+    )
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    settings: Settings | None = None,
+    trm_source: TrmSource | None = None,
+) -> int:
     args = _build_parser().parse_args(argv)
     try:
         if args.command == "create-user":
             print(_create_user(args, settings or get_settings()))
+        elif args.command == "fx" and args.fx_command == "sync-trm":
+            print(_sync_trm(args, settings or get_settings(), trm_source or DatosGovTrmSource()))
     except (CommandError, DomainError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

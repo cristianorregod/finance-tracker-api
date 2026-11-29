@@ -69,6 +69,7 @@ def test_me_returns_current_user(client: TestClient, create_user: UserFactory) -
         "name": "Ana",
         "role": "USER",
         "timezone": "Europe/Madrid",
+        "base_currency": "COP",
     }
 
 

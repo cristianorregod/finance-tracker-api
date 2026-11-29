@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.core.db import Base, UTCDateTime
 from app.core.errors import ConflictError
+from app.currencies.domain import DEFAULT_BASE_CURRENCY
 from app.identity.domain import RefreshToken, Role, User
 
 _ROLE_VALUES = ", ".join(f"'{role.value}'" for role in Role)
@@ -25,6 +26,7 @@ class UserModel(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(String(16))
     timezone: Mapped[str] = mapped_column(String(64))
+    base_currency: Mapped[str] = mapped_column(String(3), server_default=DEFAULT_BASE_CURRENCY.code)
     is_active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
@@ -53,6 +55,7 @@ def _to_user(row: UserModel) -> User:
         password_hash=row.password_hash,
         role=Role(row.role),
         timezone=row.timezone,
+        base_currency=row.base_currency,
         is_active=row.is_active,
         created_at=row.created_at,
         updated_at=row.updated_at,
@@ -92,6 +95,7 @@ class SqlAlchemyUserRepository:
         password_hash: str,
         role: Role,
         timezone: str,
+        base_currency: str,
         now: datetime,
     ) -> User:
         row = UserModel(
@@ -100,6 +104,7 @@ class SqlAlchemyUserRepository:
             password_hash=password_hash,
             role=role.value,
             timezone=timezone,
+            base_currency=base_currency,
             is_active=True,
             created_at=now,
             updated_at=now,

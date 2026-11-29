@@ -63,6 +63,7 @@ class UserResponse(BaseModel):
     name: str
     role: Role
     timezone: str
+    base_currency: str
 
     @classmethod
     def from_domain(cls, user: User) -> "UserResponse":

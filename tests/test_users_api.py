@@ -5,7 +5,6 @@ from fastapi.testclient import TestClient
 
 from app import cli
 from app.core.config import Settings
-from app.identity.domain import Role
 from tests.support import UserFactory, bearer, login
 
 NEW_USER = {
@@ -14,12 +13,6 @@ NEW_USER = {
     "password": "a-strong-password",
     "role": "USER",
 }
-
-
-@pytest.fixture
-def admin_headers(client: TestClient, create_user: UserFactory) -> dict[str, str]:
-    create_user("admin@example.com", role=Role.ADMIN)
-    return bearer(login(client, "admin@example.com")["access_token"])
 
 
 def test_admin_creates_user(client: TestClient, admin_headers: dict[str, str]) -> None:
@@ -33,6 +26,7 @@ def test_admin_creates_user(client: TestClient, admin_headers: dict[str, str]) -
         "name": "New User",
         "role": "USER",
         "timezone": "America/Bogota",
+        "base_currency": "COP",
     }
     assert "password" not in response.text
     # The new account can log in right away.

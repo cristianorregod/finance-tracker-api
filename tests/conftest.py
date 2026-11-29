@@ -15,7 +15,7 @@ from app.identity.domain import Role, User
 from app.identity.infrastructure import SqlAlchemyUserRepository, UserModel
 from app.identity.service import UserService
 from app.main import create_app
-from tests.support import DEFAULT_PASSWORD, FROZEN_NOW, FrozenClock, build_settings
+from tests.support import DEFAULT_PASSWORD, FROZEN_NOW, FrozenClock, auth_headers, build_settings
 
 
 @pytest.fixture(autouse=True)
@@ -91,3 +91,17 @@ def create_user(app: FastAPI, settings: Settings, clock: FrozenClock) -> Callabl
         return user
 
     return _create_user
+
+
+@pytest.fixture
+def user_headers(client: TestClient, create_user: Callable[..., User]) -> dict[str, str]:
+    """Authorization header of a regular user, ``user@example.com``."""
+    create_user("user@example.com")
+    return auth_headers(client, "user@example.com")
+
+
+@pytest.fixture
+def admin_headers(client: TestClient, create_user: Callable[..., User]) -> dict[str, str]:
+    """Authorization header of an administrator, ``admin@example.com``."""
+    create_user("admin@example.com", role=Role.ADMIN)
+    return auth_headers(client, "admin@example.com")

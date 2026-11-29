@@ -50,6 +50,8 @@ class User:
     password_hash: str
     role: Role
     timezone: str
+    # ISO 4217 code used for reports and net worth.
+    base_currency: str
     is_active: bool
     created_at: datetime
     updated_at: datetime
@@ -80,6 +82,7 @@ class UserRepository(Protocol):
         password_hash: str,
         role: Role,
         timezone: str,
+        base_currency: str,
         now: datetime,
     ) -> User:
         """Persist a new user. Raises ConflictError if the email is already taken."""

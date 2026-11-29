@@ -15,6 +15,7 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
+from app.currencies.domain import DEFAULT_BASE_CURRENCY
 from app.identity.domain import (
     RefreshToken,
     RefreshTokenRepository,
@@ -173,5 +174,6 @@ class UserService:
             password_hash=hash_password(password),
             role=role,
             timezone=timezone,
+            base_currency=DEFAULT_BASE_CURRENCY.code,
             now=self._clock.now(),
         )

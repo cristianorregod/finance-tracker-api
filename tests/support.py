@@ -45,3 +45,10 @@ def login(client: TestClient, email: str, password: str = DEFAULT_PASSWORD) -> d
 
 def bearer(access_token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token}"}
+
+
+def auth_headers(
+    client: TestClient, email: str, password: str = DEFAULT_PASSWORD
+) -> dict[str, str]:
+    """Log in and return the Authorization header for the new access token."""
+    return bearer(login(client, email, password)["access_token"])
