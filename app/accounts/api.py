@@ -24,6 +24,12 @@ router = APIRouter(prefix="/v1/accounts", tags=["accounts"])
 _TEXT_LIMIT = 200
 _AMOUNT_LIMIT = 40
 _MAX_SORT_ORDER = 1_000_000
+_MAX_ALIASES = 20
+
+# Words that identify the account in quick entries and Apple Pay card names, e.g. "visa".
+Aliases = Annotated[
+    list[Annotated[str, Field(max_length=_TEXT_LIMIT)]], Field(max_length=_MAX_ALIASES)
+]
 
 
 # --- Schemas -----------------------------------------------------------------------------
@@ -44,6 +50,8 @@ class AccountResponse(BaseModel):
     credit_limit: str | None
     statement_day: int | None
     payment_due_day: int | None
+    # Normalized: lowercase words without accents or punctuation.
+    aliases: list[str]
     # Computed from the movements, never stored. In the account currency.
     balance: str
     # In the user's base currency at the most recent rate; null while there is no rate.
@@ -75,6 +83,7 @@ class AccountResponse(BaseModel):
             credit_limit=credit_limit,
             statement_day=account.statement_day,
             payment_due_day=account.payment_due_day,
+            aliases=list(account.aliases),
             balance=balance.balance.to_decimal_string(),
             balance_base=(
                 balance.balance_base.to_decimal_string()
@@ -112,6 +121,7 @@ class CreateAccountRequest(BaseModel):
     credit_limit: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
     statement_day: int | None = Field(default=None, ge=1, le=31)
     payment_due_day: int | None = Field(default=None, ge=1, le=31)
+    aliases: Aliases = []
     # Signed decimal string in the account currency (negative for card debt). A non-zero
     # value is recorded as an adjustment ("Saldo inicial") dated today.
     opening_balance: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
@@ -132,10 +142,12 @@ class UpdateAccountRequest(BaseModel):
     credit_limit: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
     statement_day: int | None = Field(default=None, ge=1, le=31)
     payment_due_day: int | None = Field(default=None, ge=1, le=31)
+    # Replaces the whole list; [] removes every alias.
+    aliases: Aliases | None = None
 
     @model_validator(mode="after")
     def _reject_null_for_required_fields(self) -> "UpdateAccountRequest":
-        required = ("name", "type", "currency", "include_in_net_worth", "sort_order")
+        required = ("name", "type", "currency", "include_in_net_worth", "sort_order", "aliases")
         for field in required:
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")

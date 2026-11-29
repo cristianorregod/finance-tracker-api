@@ -116,6 +116,8 @@ Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logo
 | Reports | `GET /v1/net-worth` · `GET /v1/reports/cash-flow?from&to` · `GET /v1/reports/spending-by-category?from&to` |
 
 Account responses include `balance`, `balance_base` and, for credit cards, `available_credit`.
+Accounts also take `aliases` (e.g. `visa`, `bdb`, `1234`), stored as lowercase words without
+accents and unique among the user's accounts; quick entries use them to find the account.
 Transaction filters: `from`, `to`, `account_id`, `category_id` (includes child categories),
 `kind`, `q` (description, payee, notes), `min_amount`/`max_amount` (absolute, base currency),
 `group_id`, `cursor` and `limit` (max 100).

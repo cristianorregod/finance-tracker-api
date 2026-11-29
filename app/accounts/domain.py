@@ -8,12 +8,17 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from app.core.text import words
 from app.currencies.domain import Money
 
 MAX_NAME_LENGTH = 60
 MAX_INSTITUTION_LENGTH = 80
 MAX_ICON_LENGTH = 50
 MAX_COLOR_LENGTH = 32
+MAX_ALIASES = 10
+MAX_ALIAS_LENGTH = 40
+# A shorter all-digit alias would be read as an amount ("45k almuerzo 45").
+MIN_NUMERIC_ALIAS_LENGTH = 4
 
 
 class AccountType(StrEnum):
@@ -45,6 +50,12 @@ def normalize_name(name: str) -> str:
     return name.strip().casefold()
 
 
+def normalize_alias(alias: str) -> str:
+    """Stored form of an alias: lowercase words without accents or punctuation, so it can be
+    matched against dictated text and Apple Pay card names ("Débito-1234" → "debito 1234")."""
+    return " ".join(words(alias))
+
+
 @dataclass(frozen=True, slots=True)
 class AccountValues:
     """Validated account attributes, ready to persist."""
@@ -61,6 +72,8 @@ class AccountValues:
     credit_limit: int | None
     statement_day: int | None
     payment_due_day: int | None
+    # Normalized (see normalize_alias), unique among the user's accounts.
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +94,7 @@ class Account:
     payment_due_day: int | None
     created_at: datetime
     updated_at: datetime
+    aliases: tuple[str, ...] = ()
 
     @property
     def kind(self) -> AccountKind:

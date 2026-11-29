@@ -55,6 +55,7 @@ def test_create_asset_account(client: TestClient, user_headers: dict[str, str]) 
         "credit_limit": None,
         "statement_day": None,
         "payment_due_day": None,
+        "aliases": [],
         "balance": "0",
         "balance_base": "0",
         "available_credit": None,
@@ -421,3 +422,88 @@ def test_out_of_range_ids_are_rejected(client: TestClient, user_headers: dict[st
 def test_accounts_require_authentication(client: TestClient) -> None:
     assert client.get("/v1/accounts").status_code == 401
     assert client.post("/v1/accounts", json=CHECKING).status_code == 401
+
+
+def test_aliases_are_normalized_and_deduplicated(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    body = _create(
+        client,
+        user_headers,
+        **VISA,
+        aliases=["  VISA ", "Débito-1234.", "visa", "", "Banco  A"],
+    )
+
+    assert body["aliases"] == ["visa", "debito 1234", "banco a"]
+    assert client.get(f"/v1/accounts/{body['id']}", headers=user_headers).json()["aliases"] == [
+        "visa",
+        "debito 1234",
+        "banco a",
+    ]
+
+
+def test_patch_replaces_or_clears_the_aliases(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    account = _create(client, user_headers, **CHECKING, aliases=["bdb"])
+    url = f"/v1/accounts/{account['id']}"
+
+    renamed = client.patch(url, json={"name": "Banco A"}, headers=user_headers).json()
+    assert renamed["aliases"] == ["bdb"]
+    replaced = client.patch(url, json={"aliases": ["Nómina"]}, headers=user_headers).json()
+    assert replaced["aliases"] == ["nomina"]
+    cleared = client.patch(url, json={"aliases": []}, headers=user_headers).json()
+    assert cleared["aliases"] == []
+    assert client.patch(url, json={"aliases": None}, headers=user_headers).status_code == 422
+
+
+def test_an_alias_belongs_to_one_account(client: TestClient, user_headers: dict[str, str]) -> None:
+    card = _create(client, user_headers, **VISA, aliases=["visa"])
+    checking = _create(client, user_headers, **CHECKING)
+    client.post(f"/v1/accounts/{card['id']}/archive", headers=user_headers)
+
+    response = client.post(
+        "/v1/accounts",
+        json={"name": "Other", "type": "cash", "currency": "COP", "aliases": ["VISA"]},
+        headers=user_headers,
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["message"] == "Alias 'visa' is already used by account 'Visa'"
+    patched = client.patch(
+        f"/v1/accounts/{checking['id']}", json={"aliases": ["Visa"]}, headers=user_headers
+    )
+    assert patched.status_code == 409
+    # The account itself can keep its aliases while editing other fields.
+    assert (
+        client.patch(
+            f"/v1/accounts/{card['id']}", json={"aliases": ["visa", "vs"]}, headers=user_headers
+        ).status_code
+        == 200
+    )
+
+
+def test_aliases_are_independent_per_user(
+    client: TestClient, user_headers: dict[str, str], other_headers: dict[str, str]
+) -> None:
+    _create(client, user_headers, **VISA, aliases=["visa"])
+
+    assert _create(client, other_headers, **VISA, aliases=["visa"])["aliases"] == ["visa"]
+
+
+@pytest.mark.parametrize(
+    ("aliases", "message"),
+    [
+        (["x" * 41], "Aliases must be at most 40 characters"),
+        (["123"], "A numeric alias needs at least 4 digits, or it would be read as an amount"),
+        ([f"alias {n}" for n in range(11)], "An account can have at most 10 aliases"),
+    ],
+)
+def test_invalid_aliases_are_rejected(
+    client: TestClient, user_headers: dict[str, str], aliases: list[str], message: str
+) -> None:
+    response = client.post(
+        "/v1/accounts", json={**CHECKING, "aliases": aliases}, headers=user_headers
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["message"] == message

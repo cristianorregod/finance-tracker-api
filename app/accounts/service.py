@@ -1,20 +1,24 @@
 """Account use cases. Every operation is scoped to the calling user."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 from app.accounts.domain import (
+    MAX_ALIAS_LENGTH,
+    MAX_ALIASES,
     MAX_COLOR_LENGTH,
     MAX_ICON_LENGTH,
     MAX_INSTITUTION_LENGTH,
     MAX_NAME_LENGTH,
+    MIN_NUMERIC_ALIAS_LENGTH,
     Account,
     AccountRepository,
     AccountType,
     AccountUsage,
     AccountValues,
     OpeningBalanceRecorder,
+    normalize_alias,
 )
 from app.core.clock import Clock
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
@@ -40,6 +44,28 @@ class AccountInput:
     credit_limit: str | None = None
     statement_day: int | None = None
     payment_due_day: int | None = None
+    # Free text; stored normalized (see normalize_alias).
+    aliases: Sequence[str] = ()
+
+
+def _aliases(values: Sequence[str]) -> tuple[str, ...]:
+    """Normalized, de-duplicated aliases in the given order."""
+    aliases: dict[str, None] = {}
+    for value in values:
+        alias = normalize_alias(value)
+        if not alias:
+            continue
+        if len(alias) > MAX_ALIAS_LENGTH:
+            raise DomainValidationError(f"Aliases must be at most {MAX_ALIAS_LENGTH} characters")
+        if alias.isdigit() and len(alias) < MIN_NUMERIC_ALIAS_LENGTH:
+            raise DomainValidationError(
+                f"A numeric alias needs at least {MIN_NUMERIC_ALIAS_LENGTH} digits, "
+                "or it would be read as an amount"
+            )
+        aliases[alias] = None
+    if len(aliases) > MAX_ALIASES:
+        raise DomainValidationError(f"An account can have at most {MAX_ALIASES} aliases")
+    return tuple(aliases)
 
 
 def _optional_text(value: str | None, field: str, max_length: int) -> str | None:
@@ -89,6 +115,7 @@ def _validate(data: AccountInput) -> AccountValues:
         credit_limit=credit_limit,
         statement_day=data.statement_day,
         payment_due_day=data.payment_due_day,
+        aliases=_aliases(data.aliases),
     )
 
 
@@ -110,6 +137,7 @@ def _input_from(account: Account) -> AccountInput:
         credit_limit=credit_limit,
         statement_day=account.statement_day,
         payment_due_day=account.payment_due_day,
+        aliases=account.aliases,
     )
 
 
@@ -147,6 +175,7 @@ class AccountService:
             initial = Money.parse(opening_balance, get_currency(values.currency))
         if self._accounts.name_taken(user_id, values.name):
             raise ConflictError(DUPLICATE_NAME_MESSAGE)
+        self._check_aliases_free(user_id, values.aliases)
         account = self._accounts.add(user_id=user_id, values=values, now=self._clock.now())
         if initial is not None and initial.amount != 0:
             self._opening_balances.record_opening_balance(user_id, account.id, initial)
@@ -160,6 +189,7 @@ class AccountService:
             raise ConflictError("The currency of an account with movements cannot be changed")
         if self._accounts.name_taken(user_id, values.name, exclude_id=account.id):
             raise ConflictError(DUPLICATE_NAME_MESSAGE)
+        self._check_aliases_free(user_id, values.aliases, exclude_id=account.id)
         return self._accounts.update(account.id, values=values, now=self._clock.now())
 
     def archive_account(self, user_id: int, account_id: int) -> Account:
@@ -174,6 +204,20 @@ class AccountService:
         if self._usage.has_movements(account.id):
             raise ConflictError("An account with movements cannot be deleted; archive it instead")
         self._accounts.delete(account.id)
+
+    def _check_aliases_free(
+        self, user_id: int, aliases: Sequence[str], *, exclude_id: int | None = None
+    ) -> None:
+        """An alias must point to one account only (archived ones included, so unarchiving
+        never creates a clash)."""
+        if not aliases:
+            return
+        for other in self._accounts.list(user_id, include_archived=True):
+            taken = set(aliases) & set(other.aliases)
+            if other.id != exclude_id and taken:
+                raise ConflictError(
+                    f"Alias {min(taken)!r} is already used by account {other.name!r}"
+                )
 
     def _set_archived(self, user_id: int, account_id: int, *, archived: bool) -> Account:
         account = self.get_account(user_id, account_id)

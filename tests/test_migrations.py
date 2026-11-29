@@ -17,6 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IDENTITY_REVISION = "09a60270aa18"
 CURRENCIES_REVISION = "d87584a7bb39"
 TRANSACTIONS_REVISION = "71a045d6dfc5"
+API_KEYS_REVISION = "c0ad319ddc77"
 
 
 def _alembic_config(settings: Settings) -> Config:
@@ -127,5 +128,32 @@ def test_fund_type_is_accepted_after_upgrading_and_keeps_existing_data(tmp_path:
         assert names == ["existing", *(f"new {account_type}" for account_type in AccountType)]
         with pytest.raises(IntegrityError), engine.begin() as connection:
             _insert_account(connection, "unknown", "loan")
+    finally:
+        engine.dispose()
+
+
+def test_existing_accounts_start_without_aliases(tmp_path: Path) -> None:
+    settings = build_settings(database_url=f"sqlite:///{tmp_path / 'migrations.db'}")
+    config = _alembic_config(settings)
+    engine = create_db_engine(settings)
+
+    try:
+        command.upgrade(config, API_KEYS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (email, name, password_hash, role, timezone, is_active, "
+                    "base_currency, created_at, updated_at) VALUES ('old@example.com', 'Old', "
+                    "'x', 'USER', 'America/Bogota', 1, 'COP', '2026-01-01 00:00:00', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            _insert_account(connection, "existing", "checking")
+
+        command.upgrade(config, "head")
+
+        with engine.connect() as connection:
+            aliases = connection.scalar(text("SELECT aliases FROM accounts"))
+        assert aliases == "[]"
     finally:
         engine.dispose()

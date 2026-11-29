@@ -3,12 +3,14 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     ForeignKey,
     String,
     UniqueConstraint,
     select,
+    text,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -45,6 +47,8 @@ class AccountModel(Base):
     credit_limit: Mapped[int | None] = mapped_column(BigInteger())
     statement_day: Mapped[int | None]
     payment_due_day: Mapped[int | None]
+    # JSON list of normalized aliases, e.g. ["visa", "debito 1234"].
+    aliases: Mapped[list[str]] = mapped_column(JSON(), default=list, server_default=text("'[]'"))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
 
@@ -67,6 +71,7 @@ def _to_account(row: AccountModel) -> Account:
         payment_due_day=row.payment_due_day,
         created_at=row.created_at,
         updated_at=row.updated_at,
+        aliases=tuple(row.aliases or ()),
     )
 
 
@@ -83,6 +88,7 @@ def _apply(row: AccountModel, values: AccountValues) -> None:
     row.credit_limit = values.credit_limit
     row.statement_day = values.statement_day
     row.payment_due_day = values.payment_due_day
+    row.aliases = list(values.aliases)
 
 
 class SqlAlchemyAccountRepository:
