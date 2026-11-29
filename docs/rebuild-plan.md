@@ -13,7 +13,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 | 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
 | 3 | Migración de datos y corte | Migración lista y aprobada ([diseño](design/phase-3-migration.md)); el corte se hace al final de la reconstrucción |
 | 4 | Captura desde iPhone (API keys) | Completa: backend y app ([diseño](design/phase-4-capture.md)), sin desplegar |
-| 5 | Planificación (budgets, metas, deudas, recurrentes) | Backend completo ([diseño](design/phase-5-planning.md)); el frontend sigue |
+| 5 | Planificación (budgets, metas, deudas, recurrentes) | Completa: backend y app ([diseño](design/phase-5-planning.md)), sin desplegar |
 | 6 | Análisis con IA y MCP | Pendiente |
 
 ## Diagnóstico del sistema actual (resumen)
@@ -165,7 +165,13 @@ Decisiones de implementación relevantes:
 - **Recurrentes:** `DELETE …/occurrences/{due_on}` deshace también una confirmación (el movimiento se conserva). Vincular un movimiento exige el mismo tipo. La coincidencia ofrece a cada ocurrencia, de la más antigua a la más nueva, el movimiento sin vínculo más cercano a ±3 días, y cada movimiento a una sola. Próximos pagos lista desde 60 días atrás hasta `days` (1 a 92) e incluye los pagos de tarjetas con día de corte y de pago y saldo a pagar.
 - **Integridad:** unir categorías también mueve las plantillas de recurrentes (además de líneas, vínculos y fichas); borrar una categoría o cuenta usada por cualquiera de ellos responde 409.
 
-Pendiente: el frontend de la fase (navegación, Presupuestos, Inicio con ritmo, fondos y extracto en Cuentas, Metas, Créditos y Próximos pagos) y desplegar.
+**Resultado del frontend (2026-11-29):** 19 commits en la app (178 → 258 pruebas). Presupuestos vuelve a la barra inferior, con la marca de ritmo, líneas excedidas en rojo, "Sin presupuestar" y montos editables en el sitio; Inicio abre con el ritmo frente al presupuesto y los próximos pagos; cada fondo muestra su disponible, lo que debe a tarjetas y el "por pagar del extracto" por tarjeta, con su editor de categorías; cada tarjeta muestra su extracto estimado; Metas, Créditos y Próximos pagos (confirmar, "Es este" y omitir, todos con deshacer) y las plantillas de recurrentes viven bajo Más, y los ajustes pasan a `/ajustes`. Verificado en local con el API real, una base nueva y Chromium a 390 px y 1280 px: 100 de 100 comprobaciones con las cifras del recetario, sin errores de consola ni desbordes.
+
+- **Deshacer:** deshacer una confirmación borra el movimiento que creó; deshacer "Es este" u "Omitir" solo quita la ocurrencia.
+- **Archivar** metas y créditos no tiene deshacer (el API no permite desarchivar).
+- **Plantillas:** el formulario no expone beneficiario, descripción ni el monto recibido en transferencias entre monedas.
+
+Pendiente: desplegar.
 
 ### Fase 6 · Análisis con IA y MCP
 
