@@ -5,6 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 
 # Importing the infrastructure modules registers their tables on Base.metadata.
+import app.accounts.infrastructure  # noqa: F401
 import app.currencies.infrastructure  # noqa: F401
 import app.identity.infrastructure  # noqa: F401
 from app.core.config import Settings, get_settings

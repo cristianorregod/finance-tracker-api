@@ -86,6 +86,10 @@ uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
 | `POST` | `/v1/users` | Bearer, admin | Creates a user |
 | `GET` | `/v1/exchange-rates?currency&from&to` | Bearer | Exchange rates (COP per unit), newest first |
 | `PUT` | `/v1/exchange-rates/{currency}/{date}` | Bearer, admin | Sets a manual rate for a day |
+| `GET` | `/v1/accounts?include_archived` | Bearer | The caller's accounts |
+| `POST` | `/v1/accounts` | Bearer | Creates an account |
+| `GET`, `PATCH`, `DELETE` | `/v1/accounts/{id}` | Bearer | Reads, updates or deletes (only without movements) |
+| `POST` | `/v1/accounts/{id}/archive`, `/unarchive` | Bearer | Archives or restores an account |
 
 Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
 as integers in minor units (COP and USD use 2 decimals).
@@ -104,6 +108,7 @@ app/
   identity/    users and auth: domain.py (model + ports), service.py (use cases),
                infrastructure.py (SQLAlchemy), api.py (HTTP)
   currencies/  currency registry, Money, exchange rates and the TRM sync (trm.py)
+  accounts/    bank accounts, cash, wallets, investments (assets) and credit cards (liabilities)
   health.py    GET /health
   main.py      create_app() factory
   cli.py       admin commands

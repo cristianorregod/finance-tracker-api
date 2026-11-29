@@ -1,0 +1,111 @@
+"""Account domain model and the ports its use cases depend on.
+
+Balances are never stored: they are computed from the account's movements.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from typing import Protocol
+
+MAX_NAME_LENGTH = 60
+MAX_INSTITUTION_LENGTH = 80
+MAX_ICON_LENGTH = 50
+MAX_COLOR_LENGTH = 32
+
+
+class AccountType(StrEnum):
+    CHECKING = "checking"
+    SAVINGS = "savings"
+    CASH = "cash"
+    DIGITAL_WALLET = "digital_wallet"
+    INVESTMENT = "investment"
+    CREDIT_CARD = "credit_card"
+
+
+class AccountKind(StrEnum):
+    # Assets carry positive balances; liabilities (credit cards) negative ones.
+    ASSET = "asset"
+    LIABILITY = "liability"
+
+
+LIABILITY_TYPES = frozenset({AccountType.CREDIT_CARD})
+
+
+def kind_of(account_type: AccountType) -> AccountKind:
+    return AccountKind.LIABILITY if account_type in LIABILITY_TYPES else AccountKind.ASSET
+
+
+def normalize_name(name: str) -> str:
+    """Key used for case-insensitive name uniqueness (Unicode-aware, unlike SQLite LOWER)."""
+    return name.strip().casefold()
+
+
+@dataclass(frozen=True, slots=True)
+class AccountValues:
+    """Validated account attributes, ready to persist."""
+
+    name: str
+    type: AccountType
+    currency: str
+    institution: str | None
+    icon: str | None
+    color: str | None
+    include_in_net_worth: bool
+    sort_order: int
+    # Credit cards only. The limit is in minor units of the account currency.
+    credit_limit: int | None
+    statement_day: int | None
+    payment_due_day: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Account:
+    id: int
+    user_id: int
+    name: str
+    type: AccountType
+    currency: str
+    institution: str | None
+    icon: str | None
+    color: str | None
+    include_in_net_worth: bool
+    is_archived: bool
+    sort_order: int
+    credit_limit: int | None
+    statement_day: int | None
+    payment_due_day: int | None
+    created_at: datetime
+    updated_at: datetime
+
+    @property
+    def kind(self) -> AccountKind:
+        return kind_of(self.type)
+
+
+class AccountRepository(Protocol):
+    def get(self, user_id: int, account_id: int) -> Account | None:
+        """The account if it exists and belongs to ``user_id``."""
+        ...
+
+    def list(self, user_id: int, *, include_archived: bool) -> list[Account]:
+        """The user's accounts ordered by sort order, then name."""
+        ...
+
+    def name_taken(self, user_id: int, name: str, *, exclude_id: int | None = None) -> bool: ...
+
+    def add(self, *, user_id: int, values: AccountValues, now: datetime) -> Account:
+        """Persist a new account. Raises ConflictError if the name is already taken."""
+        ...
+
+    def update(self, account_id: int, *, values: AccountValues, now: datetime) -> Account:
+        """Replace the attributes. Raises ConflictError if the name is already taken."""
+        ...
+
+    def set_archived(self, account_id: int, *, archived: bool, now: datetime) -> Account: ...
+
+    def delete(self, account_id: int) -> None: ...
+
+    def has_movements(self, account_id: int) -> bool:
+        """Whether any transaction entry references the account."""
+        ...

@@ -1,0 +1,177 @@
+"""HTTP adapter for accounts."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Response, status
+from pydantic import BaseModel, Field, model_validator
+
+from app.accounts.domain import Account, AccountKind, AccountType
+from app.accounts.infrastructure import SqlAlchemyAccountRepository
+from app.accounts.service import AccountInput, AccountService
+from app.core.api import ResourceId
+from app.core.db import SessionDep
+from app.currencies.domain import Money, get_currency
+from app.identity.api import ClockDep, CurrentPrincipal
+
+router = APIRouter(prefix="/v1/accounts", tags=["accounts"])
+
+# Generous transport limits; the exact rules (and their messages) live in the service.
+_TEXT_LIMIT = 200
+_AMOUNT_LIMIT = 40
+_MAX_SORT_ORDER = 1_000_000
+
+
+# --- Schemas -----------------------------------------------------------------------------
+
+
+class AccountResponse(BaseModel):
+    id: int
+    name: str
+    type: AccountType
+    kind: AccountKind
+    currency: str
+    institution: str | None
+    icon: str | None
+    color: str | None
+    include_in_net_worth: bool
+    is_archived: bool
+    sort_order: int
+    credit_limit: str | None
+    statement_day: int | None
+    payment_due_day: int | None
+
+    @classmethod
+    def from_domain(cls, account: Account) -> "AccountResponse":
+        credit_limit = (
+            Money(account.credit_limit, get_currency(account.currency)).to_decimal_string()
+            if account.credit_limit is not None
+            else None
+        )
+        return cls(
+            id=account.id,
+            name=account.name,
+            type=account.type,
+            kind=account.kind,
+            currency=account.currency,
+            institution=account.institution,
+            icon=account.icon,
+            color=account.color,
+            include_in_net_worth=account.include_in_net_worth,
+            is_archived=account.is_archived,
+            sort_order=account.sort_order,
+            credit_limit=credit_limit,
+            statement_day=account.statement_day,
+            payment_due_day=account.payment_due_day,
+        )
+
+
+class CreateAccountRequest(BaseModel):
+    name: str = Field(max_length=_TEXT_LIMIT)
+    type: AccountType
+    currency: str = Field(min_length=3, max_length=3)
+    institution: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    icon: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    color: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    include_in_net_worth: bool = True
+    sort_order: int = Field(default=0, ge=0, le=_MAX_SORT_ORDER)
+    # Credit cards only. Decimal string in the account currency, e.g. "5000000".
+    credit_limit: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
+    statement_day: int | None = Field(default=None, ge=1, le=31)
+    payment_due_day: int | None = Field(default=None, ge=1, le=31)
+
+
+class UpdateAccountRequest(BaseModel):
+    """Partial update: only the fields present in the body change; null clears a field."""
+
+    name: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    type: AccountType | None = None
+    # Only while the account has no movements.
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    institution: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    icon: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    color: str | None = Field(default=None, max_length=_TEXT_LIMIT)
+    include_in_net_worth: bool | None = None
+    sort_order: int | None = Field(default=None, ge=0, le=_MAX_SORT_ORDER)
+    credit_limit: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
+    statement_day: int | None = Field(default=None, ge=1, le=31)
+    payment_due_day: int | None = Field(default=None, ge=1, le=31)
+
+    @model_validator(mode="after")
+    def _reject_null_for_required_fields(self) -> "UpdateAccountRequest":
+        required = ("name", "type", "currency", "include_in_net_worth", "sort_order")
+        for field in required:
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+    def changes(self) -> dict[str, Any]:
+        return self.model_dump(exclude_unset=True)
+
+
+# --- Dependencies ------------------------------------------------------------------------
+
+
+def get_account_service(session: SessionDep, clock: ClockDep) -> AccountService:
+    return AccountService(accounts=SqlAlchemyAccountRepository(session), clock=clock)
+
+
+AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
+
+
+# --- Routes ------------------------------------------------------------------------------
+
+
+@router.get("", response_model=list[AccountResponse])
+def list_accounts(
+    principal: CurrentPrincipal, accounts: AccountServiceDep, include_archived: bool = False
+) -> list[AccountResponse]:
+    found = accounts.list_accounts(principal.user_id, include_archived=include_archived)
+    return [AccountResponse.from_domain(account) for account in found]
+
+
+@router.post("", response_model=AccountResponse, status_code=status.HTTP_201_CREATED)
+def create_account(
+    payload: CreateAccountRequest, principal: CurrentPrincipal, accounts: AccountServiceDep
+) -> AccountResponse:
+    account = accounts.create_account(principal.user_id, AccountInput(**payload.model_dump()))
+    return AccountResponse.from_domain(account)
+
+
+@router.get("/{account_id}", response_model=AccountResponse)
+def read_account(
+    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+) -> AccountResponse:
+    return AccountResponse.from_domain(accounts.get_account(principal.user_id, account_id))
+
+
+@router.patch("/{account_id}", response_model=AccountResponse)
+def update_account(
+    account_id: ResourceId,
+    payload: UpdateAccountRequest,
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+) -> AccountResponse:
+    account = accounts.update_account(principal.user_id, account_id, payload.changes())
+    return AccountResponse.from_domain(account)
+
+
+@router.post("/{account_id}/archive", response_model=AccountResponse)
+def archive_account(
+    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+) -> AccountResponse:
+    return AccountResponse.from_domain(accounts.archive_account(principal.user_id, account_id))
+
+
+@router.post("/{account_id}/unarchive", response_model=AccountResponse)
+def unarchive_account(
+    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+) -> AccountResponse:
+    return AccountResponse.from_domain(accounts.unarchive_account(principal.user_id, account_id))
+
+
+@router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+) -> Response:
+    accounts.delete_account(principal.user_id, account_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
