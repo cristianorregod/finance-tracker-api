@@ -64,10 +64,17 @@ uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
 
 # Recompute base-currency amounts of movements in a currency, e.g. after fixing a rate.
 uv run python -m app.cli fx recalculate-base --currency USD --from 2026-01-01 [--to 2026-01-31]
+
+# Phase 3: import the legacy database (read-only) with a settings file kept outside the repo.
+uv run python -m app.cli migrate-legacy --source legacy.sqlite --config migration.json [--dry-run]
 ```
 
 `create-user` prompts for the password twice unless `--password-stdin` is given. New users
 start with the default category tree (Spanish names, editable).
+
+`migrate-legacy` is idempotent: a re-run skips the records it already imported. `--dry-run`
+rolls everything back. See [`docs/design/phase-3-migration.md`](docs/design/phase-3-migration.md)
+for the mapping rules and the settings file schema.
 
 ## How the ledger works
 
@@ -124,6 +131,7 @@ app/
   categories/    income and expense categories (group → category) and the default tree
   transactions/  movements and their account entries (the ledger)
   reports/       computed balances, net worth, cash flow and spending (SQL aggregates)
+  migration/     Phase 3 import of the legacy database
   health.py      GET /health
   main.py        create_app() factory
   cli.py         admin commands

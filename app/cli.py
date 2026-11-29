@@ -6,6 +6,7 @@ Usage::
     python -m app.cli fx sync-trm --from YYYY-MM-DD --to YYYY-MM-DD
     python -m app.cli fx recalculate-base --currency USD --from YYYY-MM-DD [--to YYYY-MM-DD]
     python -m app.cli categories seed-defaults
+    python -m app.cli migrate-legacy --source FILE --config FILE [--dry-run]
 
 The password is prompted (with confirmation) via getpass, or read from standard input with
 ``--password-stdin`` for non-interactive use.
@@ -17,13 +18,14 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date
+from pathlib import Path
 
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.categories.service import DefaultCategoriesProvisioner, create_default_tree
-from app.core.clock import SystemClock
+from app.core.clock import Clock, SystemClock
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.errors import DomainError
@@ -34,6 +36,10 @@ from app.currencies.trm import DatosGovTrmSource
 from app.identity.domain import Role
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.identity.service import UserService
+from app.migration.config import load_config
+from app.migration.infrastructure import build_migration_service
+from app.migration.legacy import read_legacy
+from app.migration.service import MigrationResult, Status
 from app.transactions.api import build_transaction_service
 
 
@@ -90,17 +96,34 @@ def _build_parser() -> argparse.ArgumentParser:
         "seed-defaults",
         help="Create the default category tree for every user that has no categories yet.",
     )
+
+    migrate = commands.add_parser(
+        "migrate-legacy",
+        help="Import the legacy database into DATABASE_URL (Phase 3). Re-runs skip what was "
+        "already imported.",
+    )
+    migrate.add_argument("--source", type=Path, required=True, help="Legacy SQLite file.")
+    migrate.add_argument("--config", type=Path, required=True, help="Migration settings (JSON).")
+    migrate.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run everything inside a transaction that is rolled back at the end.",
+    )
     return parser
 
 
 @contextmanager
-def _session(settings: Settings) -> Iterator[Session]:
-    """A session committed on success, with database errors turned into a CommandError."""
+def _session(settings: Settings, *, commit: bool = True) -> Iterator[Session]:
+    """A session committed on success (rolled back instead when ``commit`` is False), with
+    database errors turned into a CommandError."""
     engine = create_db_engine(settings)
     try:
         with create_session_factory(engine)() as session:
             yield session
-            session.commit()
+            if commit:
+                session.commit()
+            else:
+                session.rollback()
     except OperationalError as exc:
         raise CommandError(
             "Database error. Is DATABASE_URL correct and is the schema migrated "
@@ -141,29 +164,35 @@ def _create_user(args: argparse.Namespace, settings: Settings) -> str:
     return f"Created user {user.id} <{user.email}> with role {user.role.value}"
 
 
-def _sync_trm(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
-    clock = SystemClock()
-    with _session(settings) as session:
-        rates = SqlAlchemyExchangeRateRepository(session)
-        service = TrmSyncService(rates=rates, source=source, clock=clock)
-        try:
-            result = service.sync(args.start, args.end)
-        except ExchangeRateSourceError as exc:
-            raise CommandError(f"Could not fetch the TRM: {exc}") from exc
-        recalculated = 0
-        if result.inserted or result.updated:
-            # New or corrected rates change the valuation of movements dated in the range.
-            last_day = ExchangeRateService(rates=rates, clock=clock).last_day_applied(
-                TRM_CURRENCY.code, args.end
-            )
-            recalculated = build_transaction_service(session, clock).recalculate_base_amounts(
-                TRM_CURRENCY.code, args.start, last_day
-            )
+def _sync_trm_range(
+    session: Session, source: TrmSource, clock: Clock, start: date, end: date
+) -> str:
+    """Import the TRM of a date range and revalue the movements it affects."""
+    rates = SqlAlchemyExchangeRateRepository(session)
+    service = TrmSyncService(rates=rates, source=source, clock=clock)
+    try:
+        result = service.sync(start, end)
+    except ExchangeRateSourceError as exc:
+        raise CommandError(f"Could not fetch the TRM: {exc}") from exc
+    recalculated = 0
+    if result.inserted or result.updated:
+        # New or corrected rates change the valuation of movements dated in the range.
+        last_day = ExchangeRateService(rates=rates, clock=clock).last_day_applied(
+            TRM_CURRENCY.code, end
+        )
+        recalculated = build_transaction_service(session, clock).recalculate_base_amounts(
+            TRM_CURRENCY.code, start, last_day
+        )
     return (
-        f"TRM {args.start.isoformat()}..{args.end.isoformat()}: {result.inserted} inserted, "
+        f"TRM {start.isoformat()}..{end.isoformat()}: {result.inserted} inserted, "
         f"{result.updated} updated, {result.unchanged} unchanged, "
         f"{result.kept_manual} manual rates kept; {recalculated} movements revalued"
     )
+
+
+def _sync_trm(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
+    with _session(settings) as session:
+        return _sync_trm_range(session, source, SystemClock(), args.start, args.end)
 
 
 def _recalculate_base(args: argparse.Namespace, settings: Settings) -> str:
@@ -186,6 +215,32 @@ def _seed_default_categories(settings: Settings) -> str:
     return f"Created the default categories for {seeded} of {len(user_ids)} users"
 
 
+def _migration_summary(result: MigrationResult, *, dry_run: bool) -> str:
+    created_accounts = sum(1 for outcome in result.accounts if outcome.created)
+    mode = "dry run, nothing written" if dry_run else "committed"
+    return (
+        f"Legacy migration ({mode}): {len(result.records)} records: "
+        f"{result.count(Status.CREATED)} created, {result.count(Status.EXISTING)} already "
+        f"imported, {result.count(Status.EXCLUDED)} excluded; {len(result.accounts)} accounts "
+        f"({created_accounts} created)"
+    )
+
+
+def _migrate_legacy(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
+    legacy = read_legacy(args.source)
+    config = load_config(args.config)
+    clock = SystemClock()
+    with _session(settings, commit=not args.dry_run) as session:
+        service = build_migration_service(
+            session,
+            clock,
+            default_timezone=settings.default_timezone,
+            sync_rates=lambda start, end: _sync_trm_range(session, source, clock, start, end),
+        )
+        result = service.run(legacy, config)
+    return _migration_summary(result, dry_run=args.dry_run)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -202,6 +257,10 @@ def main(
             print(_recalculate_base(args, settings or get_settings()))
         elif args.command == "categories" and args.categories_command == "seed-defaults":
             print(_seed_default_categories(settings or get_settings()))
+        elif args.command == "migrate-legacy":
+            print(
+                _migrate_legacy(args, settings or get_settings(), trm_source or DatosGovTrmSource())
+            )
     except (CommandError, DomainError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
