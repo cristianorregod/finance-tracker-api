@@ -173,6 +173,10 @@ class ExchangeRateRepository(Protocol):
         """The rate for ``rate_date`` or, if missing, the most recent previous one."""
         ...
 
+    def find_after(self, currency: str, rate_date: date) -> ExchangeRate | None:
+        """The first rate dated strictly after ``rate_date``."""
+        ...
+
     def list(
         self, *, currency: str | None, start: date | None, end: date | None
     ) -> list[ExchangeRate]:

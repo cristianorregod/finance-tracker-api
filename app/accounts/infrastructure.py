@@ -140,11 +140,6 @@ class SqlAlchemyAccountRepository:
         self._session.delete(self._session.get_one(AccountModel, account_id))
         self._session.flush()
 
-    def has_movements(self, account_id: int) -> bool:
-        # Transaction entries arrive in Phase 2 unit 4; until that table exists no account can
-        # have movements. Unit 4 must replace this with a query on `transaction_entries`.
-        return False
-
     def _flush(self) -> None:
         try:
             self._session.flush()

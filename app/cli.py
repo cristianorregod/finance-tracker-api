@@ -4,6 +4,7 @@ Usage::
 
     python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--timezone TZ]
     python -m app.cli fx sync-trm --from YYYY-MM-DD --to YYYY-MM-DD
+    python -m app.cli fx recalculate-base --currency USD --from YYYY-MM-DD [--to YYYY-MM-DD]
     python -m app.cli categories seed-defaults
 
 The password is prompted (with confirmation) via getpass, or read from standard input with
@@ -21,18 +22,19 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.categories.infrastructure import SqlAlchemyCategoryRepository
-from app.categories.service import CategoryService, DefaultCategoriesProvisioner
+from app.categories.service import DefaultCategoriesProvisioner, create_default_tree
 from app.core.clock import SystemClock
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
 from app.core.errors import DomainError
 from app.currencies.domain import ExchangeRateSourceError, TrmSource
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
-from app.currencies.service import TrmSyncService
+from app.currencies.service import TRM_CURRENCY, ExchangeRateService, TrmSyncService
 from app.currencies.trm import DatosGovTrmSource
 from app.identity.domain import Role
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.identity.service import UserService
+from app.transactions.api import build_transaction_service
 
 
 class CommandError(Exception):
@@ -73,6 +75,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sync_trm.add_argument("--from", dest="start", type=_iso_date, required=True)
     sync_trm.add_argument("--to", dest="end", type=_iso_date, required=True)
+    recalculate = fx_commands.add_parser(
+        "recalculate-base",
+        help="Recompute the base-currency amounts of movements in a currency (e.g. after "
+        "correcting a past rate).",
+    )
+    recalculate.add_argument("--currency", required=True)
+    recalculate.add_argument("--from", dest="start", type=_iso_date, required=True)
+    recalculate.add_argument("--to", dest="end", type=_iso_date, default=None)
 
     categories = commands.add_parser("categories", help="Category commands.")
     category_commands = categories.add_subparsers(dest="categories_command", required=True)
@@ -132,28 +142,47 @@ def _create_user(args: argparse.Namespace, settings: Settings) -> str:
 
 
 def _sync_trm(args: argparse.Namespace, settings: Settings, source: TrmSource) -> str:
+    clock = SystemClock()
     with _session(settings) as session:
-        service = TrmSyncService(
-            rates=SqlAlchemyExchangeRateRepository(session), source=source, clock=SystemClock()
-        )
+        rates = SqlAlchemyExchangeRateRepository(session)
+        service = TrmSyncService(rates=rates, source=source, clock=clock)
         try:
             result = service.sync(args.start, args.end)
         except ExchangeRateSourceError as exc:
             raise CommandError(f"Could not fetch the TRM: {exc}") from exc
+        recalculated = 0
+        if result.inserted or result.updated:
+            # New or corrected rates change the valuation of movements dated in the range.
+            last_day = ExchangeRateService(rates=rates, clock=clock).last_day_applied(
+                TRM_CURRENCY.code, args.end
+            )
+            recalculated = build_transaction_service(session, clock).recalculate_base_amounts(
+                TRM_CURRENCY.code, args.start, last_day
+            )
     return (
         f"TRM {args.start.isoformat()}..{args.end.isoformat()}: {result.inserted} inserted, "
         f"{result.updated} updated, {result.unchanged} unchanged, "
-        f"{result.kept_manual} manual rates kept"
+        f"{result.kept_manual} manual rates kept; {recalculated} movements revalued"
     )
+
+
+def _recalculate_base(args: argparse.Namespace, settings: Settings) -> str:
+    if args.end is not None and args.start > args.end:
+        raise CommandError("--from must be on or before --to")
+    with _session(settings) as session:
+        currency = args.currency.strip().upper()
+        changed = build_transaction_service(session, SystemClock()).recalculate_base_amounts(
+            currency, args.start, args.end
+        )
+    return f"Recalculated the base amounts of {changed} {currency} movements"
 
 
 def _seed_default_categories(settings: Settings) -> str:
     with _session(settings) as session:
-        service = CategoryService(
-            categories=SqlAlchemyCategoryRepository(session), clock=SystemClock()
-        )
+        categories = SqlAlchemyCategoryRepository(session)
+        now = SystemClock().now()
         user_ids = SqlAlchemyUserRepository(session).list_ids()
-        seeded = sum(1 for user_id in user_ids if service.create_default_tree(user_id) > 0)
+        seeded = sum(1 for user_id in user_ids if create_default_tree(categories, user_id, now))
     return f"Created the default categories for {seeded} of {len(user_ids)} users"
 
 
@@ -169,6 +198,8 @@ def main(
             print(_create_user(args, settings or get_settings()))
         elif args.command == "fx" and args.fx_command == "sync-trm":
             print(_sync_trm(args, settings or get_settings(), trm_source or DatosGovTrmSource()))
+        elif args.command == "fx" and args.fx_command == "recalculate-base":
+            print(_recalculate_base(args, settings or get_settings()))
         elif args.command == "categories" and args.categories_command == "seed-defaults":
             print(_seed_default_categories(settings or get_settings()))
     except (CommandError, DomainError) as exc:

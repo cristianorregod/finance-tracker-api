@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.accounts.domain import AccountKind, AccountType, kind_of
-from app.accounts.infrastructure import SqlAlchemyAccountRepository
 from tests.support import UserFactory, auth_headers
 
 CHECKING = {"name": "Checking", "type": "checking", "currency": "COP"}
@@ -254,10 +253,9 @@ def test_currency_can_change_while_the_account_has_no_movements(
 
 
 def test_currency_is_immutable_once_the_account_has_movements(
-    client: TestClient, user_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    client: TestClient, user_headers: dict[str, str]
 ) -> None:
-    created = _create(client, user_headers, **CHECKING)
-    monkeypatch.setattr(SqlAlchemyAccountRepository, "has_movements", lambda _self, _id: True)
+    created = _create(client, user_headers, **CHECKING, opening_balance="100000")
     url = f"/v1/accounts/{created['id']}"
 
     currency_change = client.patch(url, json={"currency": "USD"}, headers=user_headers)
@@ -268,6 +266,73 @@ def test_currency_is_immutable_once_the_account_has_movements(
     assert "currency" in currency_change.json()["error"]["message"]
     assert rename.status_code == 200
     assert delete.status_code == 409
+    assert "archive it instead" in delete.json()["error"]["message"]
+
+
+def test_opening_balance_is_recorded_as_an_adjustment(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    card = _create(client, user_headers, **VISA, opening_balance="-1250000.50")
+
+    page = client.get(
+        "/v1/transactions", params={"account_id": card["id"]}, headers=user_headers
+    ).json()
+
+    (adjustment,) = page["items"]
+    assert adjustment["kind"] == "adjustment"
+    assert adjustment["description"] == "Saldo inicial"
+    assert adjustment["occurred_on"] == "2026-01-15"  # today in America/Bogota (frozen clock)
+    assert adjustment["entries"] == [
+        {
+            "account_id": card["id"],
+            "currency": "COP",
+            "amount": "-1250000.50",
+            "amount_base": "-1250000.50",
+        }
+    ]
+
+
+def test_zero_opening_balance_records_nothing(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    created = _create(client, user_headers, **CHECKING, opening_balance="0")
+
+    page = client.get(
+        "/v1/transactions", params={"account_id": created["id"]}, headers=user_headers
+    ).json()
+
+    assert page["items"] == []
+    assert client.delete(f"/v1/accounts/{created['id']}", headers=user_headers).status_code == 204
+
+
+def test_invalid_opening_balance_creates_no_account(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    response = client.post(
+        "/v1/accounts", json={**CHECKING, "opening_balance": "1.234"}, headers=user_headers
+    )
+
+    assert response.status_code == 422
+    assert client.get("/v1/accounts", headers=user_headers).json() == []
+
+
+def test_usd_opening_balance_needs_an_exchange_rate(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    response = client.post(
+        "/v1/accounts",
+        json={
+            "name": "USD Wallet",
+            "type": "digital_wallet",
+            "currency": "USD",
+            "opening_balance": "10",
+        },
+        headers=user_headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "exchange_rate_missing"
+    assert client.get("/v1/accounts", headers=user_headers).json() == []
 
 
 def test_archive_and_unarchive(client: TestClient, user_headers: dict[str, str]) -> None:

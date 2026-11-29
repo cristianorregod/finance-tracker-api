@@ -11,6 +11,7 @@ from app.categories.service import CategoryInput, CategoryService
 from app.core.api import ReferenceId, ResourceId
 from app.core.db import SessionDep
 from app.identity.api import ClockDep, CurrentPrincipal
+from app.transactions.infrastructure import SqlAlchemyCategoryUsage
 
 router = APIRouter(prefix="/v1/categories", tags=["categories"])
 
@@ -95,7 +96,11 @@ class MergeCategoryRequest(BaseModel):
 
 
 def get_category_service(session: SessionDep, clock: ClockDep) -> CategoryService:
-    return CategoryService(categories=SqlAlchemyCategoryRepository(session), clock=clock)
+    return CategoryService(
+        categories=SqlAlchemyCategoryRepository(session),
+        usage=SqlAlchemyCategoryUsage(session, clock),
+        clock=clock,
+    )
 
 
 CategoryServiceDep = Annotated[CategoryService, Depends(get_category_service)]

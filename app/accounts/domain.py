@@ -8,6 +8,8 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from app.currencies.domain import Money
+
 MAX_NAME_LENGTH = 60
 MAX_INSTITUTION_LENGTH = 80
 MAX_ICON_LENGTH = 50
@@ -106,6 +108,15 @@ class AccountRepository(Protocol):
 
     def delete(self, account_id: int) -> None: ...
 
+
+class AccountUsage(Protocol):
     def has_movements(self, account_id: int) -> bool:
         """Whether any transaction entry references the account."""
+        ...
+
+
+class OpeningBalanceRecorder(Protocol):
+    def record_opening_balance(self, user_id: int, account_id: int, amount: Money) -> None:
+        """Record the initial balance of a new account (an adjustment), in the same unit of
+        work as the account."""
         ...

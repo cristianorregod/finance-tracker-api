@@ -12,6 +12,8 @@ from app.core.api import ResourceId
 from app.core.db import SessionDep
 from app.currencies.domain import Money, get_currency
 from app.identity.api import ClockDep, CurrentPrincipal
+from app.transactions.api import build_transaction_service
+from app.transactions.infrastructure import SqlAlchemyAccountUsage
 
 router = APIRouter(prefix="/v1/accounts", tags=["accounts"])
 
@@ -78,6 +80,9 @@ class CreateAccountRequest(BaseModel):
     credit_limit: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
     statement_day: int | None = Field(default=None, ge=1, le=31)
     payment_due_day: int | None = Field(default=None, ge=1, le=31)
+    # Signed decimal string in the account currency (negative for card debt). A non-zero
+    # value is recorded as an adjustment ("Saldo inicial") dated today.
+    opening_balance: str | None = Field(default=None, max_length=_AMOUNT_LIMIT)
 
 
 class UpdateAccountRequest(BaseModel):
@@ -112,7 +117,12 @@ class UpdateAccountRequest(BaseModel):
 
 
 def get_account_service(session: SessionDep, clock: ClockDep) -> AccountService:
-    return AccountService(accounts=SqlAlchemyAccountRepository(session), clock=clock)
+    return AccountService(
+        accounts=SqlAlchemyAccountRepository(session),
+        usage=SqlAlchemyAccountUsage(session),
+        opening_balances=build_transaction_service(session, clock),
+        clock=clock,
+    )
 
 
 AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
@@ -133,7 +143,10 @@ def list_accounts(
 def create_account(
     payload: CreateAccountRequest, principal: CurrentPrincipal, accounts: AccountServiceDep
 ) -> AccountResponse:
-    account = accounts.create_account(principal.user_id, AccountInput(**payload.model_dump()))
+    fields = payload.model_dump(exclude={"opening_balance"})
+    account = accounts.create_account(
+        principal.user_id, AccountInput(**fields), opening_balance=payload.opening_balance
+    )
     return AccountResponse.from_domain(account)
 
 

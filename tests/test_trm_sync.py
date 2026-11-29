@@ -8,35 +8,17 @@ from fastapi import FastAPI
 
 from app import cli
 from app.core.config import Settings
-from app.currencies.domain import ExchangeRate, ExchangeRateSourceError, RateSource, TrmQuote
+from app.currencies.domain import ExchangeRate, ExchangeRateSourceError, RateSource
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService, TrmSyncResult, TrmSyncService
 from app.currencies.trm import DatosGovTrmSource
-from tests.support import FrozenClock
-
-
-class FakeTrmSource:
-    def __init__(self, quotes: list[TrmQuote] | None = None, error: str | None = None) -> None:
-        self.quotes = quotes or []
-        self.error = error
-        self.requests: list[tuple[date, date]] = []
-
-    def fetch(self, start: date, end: date) -> list[TrmQuote]:
-        self.requests.append((start, end))
-        if self.error is not None:
-            raise ExchangeRateSourceError(self.error)
-        return self.quotes
-
-
-def _quote(valid_from: str, valid_to: str, rate: str) -> TrmQuote:
-    return TrmQuote(date.fromisoformat(valid_from), date.fromisoformat(valid_to), Decimal(rate))
-
+from tests.support import FakeTrmSource, FrozenClock, trm_quote
 
 # Friday's TRM also covers the weekend; Monday 2026-01-12 is a holiday in Colombia.
 QUOTES = [
-    _quote("2026-01-08", "2026-01-08", "3900.10"),
-    _quote("2026-01-09", "2026-01-12", "3910.20"),
-    _quote("2026-01-13", "2026-01-13", "3920.30"),
+    trm_quote("2026-01-08", "2026-01-08", "3900.10"),
+    trm_quote("2026-01-09", "2026-01-12", "3910.20"),
+    trm_quote("2026-01-13", "2026-01-13", "3920.30"),
 ]
 
 
@@ -78,7 +60,7 @@ def test_sync_is_idempotent_and_updates_changed_values(app: FastAPI, clock: Froz
     _sync(app, clock, FakeTrmSource(QUOTES), date(2026, 1, 8), date(2026, 1, 13))
 
     again = _sync(app, clock, FakeTrmSource(QUOTES), date(2026, 1, 8), date(2026, 1, 13))
-    corrected = [*QUOTES[:2], _quote("2026-01-13", "2026-01-13", "3921.00")]
+    corrected = [*QUOTES[:2], trm_quote("2026-01-13", "2026-01-13", "3921.00")]
     changed = _sync(app, clock, FakeTrmSource(corrected), date(2026, 1, 8), date(2026, 1, 13))
 
     assert (again.inserted, again.updated, again.unchanged) == (0, 0, 6)
@@ -192,7 +174,8 @@ def test_cli_sync_trm_imports_rates(
 
     assert exit_code == 0
     assert capsys.readouterr().out.strip() == (
-        "TRM 2026-01-08..2026-01-13: 6 inserted, 0 updated, 0 unchanged, 0 manual rates kept"
+        "TRM 2026-01-08..2026-01-13: 6 inserted, 0 updated, 0 unchanged, 0 manual rates kept; "
+        "0 movements revalued"
     )
     assert len(_rates(app)) == 6
 

@@ -160,16 +160,6 @@ class SqlAlchemyCategoryRepository:
         self._session.delete(self._session.get_one(CategoryModel, category_id))
         self._session.flush()
 
-    def is_in_use(self, category_id: int) -> bool:
-        # Transactions arrive in Phase 2 unit 4; until that table exists no category can be
-        # used. Unit 4 must replace this with a query on `transactions.category_id`.
-        return False
-
-    def reassign_movements(self, source_id: int, target_id: int) -> int:
-        # Transactions arrive in Phase 2 unit 4, so there is nothing to move yet. Unit 4 must
-        # replace this with an UPDATE of `transactions.category_id`.
-        return 0
-
     def _flush(self) -> None:
         try:
             self._session.flush()

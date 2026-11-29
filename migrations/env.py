@@ -9,6 +9,7 @@ import app.accounts.infrastructure  # noqa: F401
 import app.categories.infrastructure  # noqa: F401
 import app.currencies.infrastructure  # noqa: F401
 import app.identity.infrastructure  # noqa: F401
+import app.transactions.infrastructure  # noqa: F401
 from app.core.config import Settings, get_settings
 from app.core.db import Base, create_db_engine
 

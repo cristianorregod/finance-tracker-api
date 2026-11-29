@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any
 
 from app.categories.defaults import DEFAULT_CATEGORY_TREE
@@ -14,6 +15,7 @@ from app.categories.domain import (
     CategoryKind,
     CategoryNode,
     CategoryRepository,
+    CategoryUsage,
     CategoryValues,
 )
 from app.core.clock import Clock
@@ -73,9 +75,49 @@ def _input_from(category: Category) -> CategoryInput:
     )
 
 
+def create_default_tree(categories: CategoryRepository, user_id: int, now: datetime) -> int:
+    """Create the default tree for a user without categories. Returns how many categories were
+    created: 0 when the user already has some, so it is safe to run repeatedly."""
+    if categories.has_any(user_id):
+        return 0
+    created = 0
+    for group_order, default in enumerate(DEFAULT_CATEGORY_TREE):
+        group = categories.add(
+            user_id=user_id,
+            values=CategoryValues(
+                parent_id=None,
+                name=default.name,
+                kind=default.kind,
+                icon=None,
+                color=None,
+                sort_order=group_order,
+            ),
+            now=now,
+        )
+        created += 1
+        for child_order, child_name in enumerate(default.children):
+            categories.add(
+                user_id=user_id,
+                values=CategoryValues(
+                    parent_id=group.id,
+                    name=child_name,
+                    kind=default.kind,
+                    icon=None,
+                    color=None,
+                    sort_order=child_order,
+                ),
+                now=now,
+            )
+            created += 1
+    return created
+
+
 class CategoryService:
-    def __init__(self, *, categories: CategoryRepository, clock: Clock) -> None:
+    def __init__(
+        self, *, categories: CategoryRepository, usage: CategoryUsage, clock: Clock
+    ) -> None:
         self._categories = categories
+        self._usage = usage
         self._clock = clock
 
     def list_tree(self, user_id: int, *, include_archived: bool = False) -> list[CategoryNode]:
@@ -165,7 +207,7 @@ class CategoryService:
         category = self.get_category(user_id, category_id)
         if self._categories.children_of(category.id):
             raise ConflictError("A group with categories cannot be deleted")
-        if self._categories.is_in_use(category.id):
+        if self._usage.is_in_use(category.id):
             raise ConflictError(
                 "A category used by movements cannot be deleted; archive or merge it instead"
             )
@@ -205,46 +247,9 @@ class CategoryService:
                 )
             self._categories.move_children(source.id, target.id, now=now)
 
-        self._categories.reassign_movements(source.id, target.id)
+        self._usage.reassign_movements(source.id, target.id)
         self._categories.set_archived([source.id], archived=True, now=now)
         return target
-
-    def create_default_tree(self, user_id: int) -> int:
-        """Create the default tree for a user without categories. Returns how many categories
-        were created: 0 when the user already has some, so it is safe to run repeatedly."""
-        if self._categories.has_any(user_id):
-            return 0
-        now = self._clock.now()
-        created = 0
-        for group_order, default in enumerate(DEFAULT_CATEGORY_TREE):
-            group = self._categories.add(
-                user_id=user_id,
-                values=CategoryValues(
-                    parent_id=None,
-                    name=default.name,
-                    kind=default.kind,
-                    icon=None,
-                    color=None,
-                    sort_order=group_order,
-                ),
-                now=now,
-            )
-            created += 1
-            for child_order, child_name in enumerate(default.children):
-                self._categories.add(
-                    user_id=user_id,
-                    values=CategoryValues(
-                        parent_id=group.id,
-                        name=child_name,
-                        kind=default.kind,
-                        icon=None,
-                        color=None,
-                        sort_order=child_order,
-                    ),
-                    now=now,
-                )
-                created += 1
-        return created
 
     def _parent_group(self, user_id: int, parent_id: int) -> Category:
         parent = self._categories.get(user_id, parent_id)
@@ -267,7 +272,8 @@ class DefaultCategoriesProvisioner:
     """Identity's ``UserProvisioner``: every new user starts with the default category tree."""
 
     def __init__(self, *, categories: CategoryRepository, clock: Clock) -> None:
-        self._service = CategoryService(categories=categories, clock=clock)
+        self._categories = categories
+        self._clock = clock
 
     def provision(self, user_id: int) -> None:
-        self._service.create_default_tree(user_id)
+        create_default_tree(self._categories, user_id, self._clock.now())

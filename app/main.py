@@ -16,6 +16,7 @@ from app.core.errors import register_exception_handlers
 from app.currencies.api import router as currencies_router
 from app.health import router as health_router
 from app.identity.api import router as identity_router
+from app.transactions.api import router as transactions_router
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
@@ -56,6 +57,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
     app.include_router(currencies_router)
     app.include_router(accounts_router)
     app.include_router(categories_router)
+    app.include_router(transactions_router)
     return app
 
 

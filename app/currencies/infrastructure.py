@@ -52,6 +52,15 @@ class SqlAlchemyExchangeRateRepository:
         )
         return _to_exchange_rate(row) if row is not None else None
 
+    def find_after(self, currency: str, rate_date: date) -> ExchangeRate | None:
+        row = self._session.scalar(
+            select(ExchangeRateModel)
+            .where(ExchangeRateModel.currency == currency, ExchangeRateModel.rate_date > rate_date)
+            .order_by(ExchangeRateModel.rate_date)
+            .limit(1)
+        )
+        return _to_exchange_rate(row) if row is not None else None
+
     def list(
         self, *, currency: str | None, start: date | None, end: date | None
     ) -> list[ExchangeRate]:

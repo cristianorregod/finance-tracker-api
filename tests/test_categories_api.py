@@ -12,7 +12,13 @@ from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.core.config import Settings
 from app.identity.domain import Role
 from app.identity.infrastructure import SqlAlchemyUserRepository
-from tests.support import FrozenClock, UserFactory, auth_headers
+from tests.support import (
+    FrozenClock,
+    UserFactory,
+    auth_headers,
+    create_account,
+    create_transaction,
+)
 
 DEFAULT_GROUPS = [
     "Ingresos",
@@ -372,13 +378,18 @@ def test_delete_unused_categories(
 
 
 def test_categories_in_use_cannot_be_deleted(
-    client: TestClient,
-    user_headers: dict[str, str],
-    tree: list[dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient, user_headers: dict[str, str], tree: list[dict[str, Any]]
 ) -> None:
-    monkeypatch.setattr(SqlAlchemyCategoryRepository, "is_in_use", lambda _self, _id: True)
     taxes = _group(tree, "Impuestos")
+    account = create_account(client, user_headers)
+    create_transaction(
+        client,
+        user_headers,
+        kind="expense",
+        account_id=account["id"],
+        category_id=taxes["id"],
+        amount="50000",
+    )
 
     response = client.delete(f"/v1/categories/{taxes['id']}", headers=user_headers)
 
@@ -389,20 +400,20 @@ def test_categories_in_use_cannot_be_deleted(
 # --- Merge --------------------------------------------------------------------------------
 
 
-def test_merge_category_archives_the_source_and_returns_the_target(
-    client: TestClient,
-    user_headers: dict[str, str],
-    tree: list[dict[str, Any]],
-    monkeypatch: pytest.MonkeyPatch,
+def test_merge_category_moves_movements_and_archives_the_source(
+    client: TestClient, user_headers: dict[str, str], tree: list[dict[str, Any]]
 ) -> None:
-    moves: list[tuple[int, int]] = []
-    monkeypatch.setattr(
-        SqlAlchemyCategoryRepository,
-        "reassign_movements",
-        lambda _self, source, target: moves.append((source, target)) or 0,
-    )
     restaurants = _child(_group(tree, "Alimentación"), "Restaurantes")
     outings = _child(_group(tree, "Entretenimiento"), "Salidas")
+    account = create_account(client, user_headers)
+    dinner = create_transaction(
+        client,
+        user_headers,
+        kind="expense",
+        account_id=account["id"],
+        category_id=restaurants["id"],
+        amount="80000",
+    )
 
     response = client.post(
         f"/v1/categories/{restaurants['id']}/merge",
@@ -412,9 +423,13 @@ def test_merge_category_archives_the_source_and_returns_the_target(
 
     assert response.status_code == 200
     assert response.json()["id"] == outings["id"]
-    assert moves == [(restaurants["id"], outings["id"])]
+    moved = client.get(f"/v1/transactions/{dinner['id']}", headers=user_headers).json()
+    assert moved["category_id"] == outings["id"]
     food = _group(_tree(client, user_headers, include_archived=True), "Alimentación")
     assert _child(food, "Restaurantes")["is_archived"] is True
+    # The source is no longer used, so it can now be deleted.
+    deleted = client.delete(f"/v1/categories/{restaurants['id']}", headers=user_headers)
+    assert deleted.status_code == 204
 
 
 def test_merge_group_moves_its_categories_to_the_target_group(

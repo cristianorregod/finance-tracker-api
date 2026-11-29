@@ -12,7 +12,9 @@ from app.accounts.domain import (
     Account,
     AccountRepository,
     AccountType,
+    AccountUsage,
     AccountValues,
+    OpeningBalanceRecorder,
 )
 from app.core.clock import Clock
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
@@ -112,8 +114,17 @@ def _input_from(account: Account) -> AccountInput:
 
 
 class AccountService:
-    def __init__(self, *, accounts: AccountRepository, clock: Clock) -> None:
+    def __init__(
+        self,
+        *,
+        accounts: AccountRepository,
+        usage: AccountUsage,
+        opening_balances: OpeningBalanceRecorder,
+        clock: Clock,
+    ) -> None:
         self._accounts = accounts
+        self._usage = usage
+        self._opening_balances = opening_balances
         self._clock = clock
 
     def list_accounts(self, user_id: int, *, include_archived: bool = False) -> list[Account]:
@@ -125,17 +136,27 @@ class AccountService:
             raise NotFoundError(ACCOUNT_NOT_FOUND_MESSAGE)
         return account
 
-    def create_account(self, user_id: int, data: AccountInput) -> Account:
+    def create_account(
+        self, user_id: int, data: AccountInput, *, opening_balance: str | None = None
+    ) -> Account:
+        """Create an account. A non-zero ``opening_balance`` (signed, in the account currency)
+        is recorded as an adjustment dated today."""
         values = _validate(data)
+        initial = None
+        if opening_balance is not None:
+            initial = Money.parse(opening_balance, get_currency(values.currency))
         if self._accounts.name_taken(user_id, values.name):
             raise ConflictError(DUPLICATE_NAME_MESSAGE)
-        return self._accounts.add(user_id=user_id, values=values, now=self._clock.now())
+        account = self._accounts.add(user_id=user_id, values=values, now=self._clock.now())
+        if initial is not None and initial.amount != 0:
+            self._opening_balances.record_opening_balance(user_id, account.id, initial)
+        return account
 
     def update_account(self, user_id: int, account_id: int, changes: Mapping[str, Any]) -> Account:
         """Apply a partial update. ``changes`` maps AccountInput field names to new values."""
         account = self.get_account(user_id, account_id)
         values = _validate(replace(_input_from(account), **changes))
-        if values.currency != account.currency and self._accounts.has_movements(account.id):
+        if values.currency != account.currency and self._usage.has_movements(account.id):
             raise ConflictError("The currency of an account with movements cannot be changed")
         if self._accounts.name_taken(user_id, values.name, exclude_id=account.id):
             raise ConflictError(DUPLICATE_NAME_MESSAGE)
@@ -150,7 +171,7 @@ class AccountService:
 
     def delete_account(self, user_id: int, account_id: int) -> None:
         account = self.get_account(user_id, account_id)
-        if self._accounts.has_movements(account.id):
+        if self._usage.has_movements(account.id):
             raise ConflictError("An account with movements cannot be deleted; archive it instead")
         self._accounts.delete(account.id)
 

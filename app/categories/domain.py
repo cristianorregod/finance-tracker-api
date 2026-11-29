@@ -102,6 +102,8 @@ class CategoryRepository(Protocol):
 
     def delete(self, category_id: int) -> None: ...
 
+
+class CategoryUsage(Protocol):
     def is_in_use(self, category_id: int) -> bool:
         """Whether any transaction references the category."""
         ...

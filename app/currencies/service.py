@@ -66,6 +66,12 @@ class ExchangeRateService:
         """The rate for ``on`` or, if there is none, the most recent previous one."""
         return self._rates.find_on_or_before(_foreign_currency(currency).code, on)
 
+    def last_day_applied(self, currency: str, rate_date: date) -> date | None:
+        """Last day whose lookup resolves to the rate of ``rate_date``: the day before the next
+        rate, or None when no later rate exists."""
+        following = self._rates.find_after(_foreign_currency(currency).code, rate_date)
+        return following.rate_date - timedelta(days=1) if following is not None else None
+
     def convert(self, money: Money, target: Currency, on: date) -> Money:
         """Convert ``money`` to ``target`` with the rate valid on ``on``.
 

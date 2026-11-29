@@ -80,7 +80,12 @@ idempotent and never overwrites a rate entered manually with `PUT /v1/exchange-r
 
 ```bash
 uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
+uv run python -m app.cli fx recalculate-base --currency USD --from 2026-01-01
 ```
+
+Each movement stores its amount in the user's base currency (`amount_base`), valued with the
+rate of its date or the most recent previous one. Writing a rate (`PUT` or the TRM sync)
+revalues the movements that use it; `recalculate-base` does it on demand.
 
 ## API (v1)
 
@@ -95,7 +100,7 @@ uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
 | `GET` | `/v1/exchange-rates?currency&from&to` | Bearer | Exchange rates (COP per unit), newest first |
 | `PUT` | `/v1/exchange-rates/{currency}/{date}` | Bearer, admin | Sets a manual rate for a day |
 | `GET` | `/v1/accounts?include_archived` | Bearer | The caller's accounts |
-| `POST` | `/v1/accounts` | Bearer | Creates an account |
+| `POST` | `/v1/accounts` | Bearer | Creates an account (optional `opening_balance`) |
 | `GET`, `PATCH`, `DELETE` | `/v1/accounts/{id}` | Bearer | Reads, updates or deletes (only without movements) |
 | `POST` | `/v1/accounts/{id}/archive`, `/unarchive` | Bearer | Archives or restores an account |
 | `GET` | `/v1/categories?include_archived` | Bearer | The caller's category tree (groups and categories) |
@@ -103,6 +108,10 @@ uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
 | `PATCH`, `DELETE` | `/v1/categories/{id}` | Bearer | Updates or deletes (only unused and without categories) |
 | `POST` | `/v1/categories/{id}/archive`, `/unarchive` | Bearer | Archives or restores (a group with its categories) |
 | `POST` | `/v1/categories/{id}/merge` | Bearer | Moves everything to `target_id` and archives the source |
+| `GET` | `/v1/transactions` | Bearer | Filtered, cursor-paginated movements (newest first, max 100) |
+| `POST` | `/v1/transactions` | Bearer | Records an income, expense, refund, transfer or adjustment |
+| `POST` | `/v1/transactions/batch` | Bearer | Records several movements atomically under one `group_id` |
+| `GET`, `PATCH`, `DELETE` | `/v1/transactions/{id}` | Bearer | Reads, updates or deletes (`?delete_group=true`) |
 
 Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
 as integers in minor units (COP and USD use 2 decimals).
@@ -123,6 +132,7 @@ app/
   currencies/  currency registry, Money, exchange rates and the TRM sync (trm.py)
   accounts/    bank accounts, cash, wallets, investments (assets) and credit cards (liabilities)
   categories/  income and expense categories (group → category) and the default tree
+  transactions/ movements and their account entries (the ledger)
   health.py    GET /health
   main.py      create_app() factory
   cli.py       admin commands

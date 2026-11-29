@@ -11,6 +11,7 @@ from app.currencies.domain import ExchangeRate, RateSource, format_rate
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService
 from app.identity.api import AdminPrincipal, ClockDep, CurrentPrincipal
+from app.transactions.api import TransactionServiceDep
 
 router = APIRouter(prefix="/v1/exchange-rates", tags=["exchange-rates"])
 
@@ -71,8 +72,12 @@ def set_exchange_rate(
     payload: SetExchangeRateRequest,
     _admin: AdminPrincipal,
     rates: ExchangeRateServiceDep,
+    transactions: TransactionServiceDep,
 ) -> ExchangeRateResponse:
     # Rates are shared by every user, so only administrators may change them.
-    return ExchangeRateResponse.from_domain(
-        rates.set_manual_rate(currency, rate_date, payload.rate)
+    rate = rates.set_manual_rate(currency, rate_date, payload.rate)
+    # Movements valued with this day's rate get their base amounts recomputed right away.
+    transactions.recalculate_base_amounts(
+        rate.currency, rate.rate_date, rates.last_day_applied(rate.currency, rate.rate_date)
     )
+    return ExchangeRateResponse.from_domain(rate)
