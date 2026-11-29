@@ -1,6 +1,6 @@
 # Diseño Fase 2 — Núcleo contable (backend)
 
-Estado: **propuesta en revisión**. No se implementa hasta que se apruebe.
+Estado: **aprobado** (2026-11-28).
 
 Alcance: cuentas (activos y pasivos), categorías, movimientos multimoneda, tasas de cambio, saldos calculados, patrimonio y reportes básicos. Al final de la fase se elimina el código viejo del API.
 
@@ -195,12 +195,11 @@ Commits por unidad de trabajo, cada uno con sus pruebas:
 5. Saldos, patrimonio y reportes.
 6. Eliminación del código viejo del API y actualización del README.
 
-## 10. Decisiones a confirmar
-
-Ya confirmado: las cuotas de créditos se registran como gasto, sin cuenta de crédito (principio 5).
+## 10. Decisiones confirmadas
 
 1. **Moneda base COP** para patrimonio, reportes y budgets.
 2. **Tarjetas en una sola moneda.** Si alguna tarjeta factura aparte en USD (bimoneda), en esta versión las compras en dólares se registran por el valor en pesos que cobra el banco.
 3. **Compras divididas** entre varias categorías se registran como un grupo de movimientos, no como un movimiento con varias líneas.
 4. **Árbol de categorías** de la sección 7.
 5. **Billetera USD y Inversión USD** como cuentas `investment` (o `digital_wallet`) en USD, con sus rendimientos como ingresos en USD.
+6. **Cuotas de créditos como gasto** en la categoría Créditos, sin cuenta de crédito (principio 5).
