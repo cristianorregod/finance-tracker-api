@@ -42,7 +42,7 @@ Alcance: API keys con scopes, autenticación unificada (JWT o API key), alias de
 - **Encabezado elegido: `Authorization: Bearer ftk_...`**, el mismo que usa el JWT. Un token que empieza por `ftk_` se valida como API key; cualquier otro, como JWT. No se acepta `X-API-Key`: un solo encabezado simplifica CORS, la documentación de `/docs` y los Atajos.
 - Las dos rutas construyen el mismo `Principal` (`user_id`, `role`, `scopes`, `auth_method`, `api_key_id`); los routers solo dependen de él. Los scopes se exigen con dependencias (`require_scope`, `require_session`).
 - **401** con un mensaje uniforme para key desconocida, revocada, vencida o de un usuario inactivo. **403** cuando la key no tiene el scope.
-- `last_used_at` se actualiza como máximo una vez por minuto, para no escribir en cada request.
+- `last_used_at` se actualiza como máximo una vez por minuto (para no escribir en cada request) y en una transacción propia: el uso cuenta aunque el request falle después por un scope faltante o el rate limit.
 - Los movimientos creados con una API key quedan con `source=api`; los de quick entries, con `source=quick_entry`.
 
 ## 3. Rate limiting

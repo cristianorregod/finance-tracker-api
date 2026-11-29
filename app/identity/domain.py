@@ -176,7 +176,14 @@ class ApiKeyRepository(Protocol):
     def revoke(self, key_id: int, *, now: datetime) -> None: ...
 
     def touch(self, key_id: int, *, now: datetime) -> None:
-        """Record that the key was just used."""
+        """Set ``last_used_at``."""
+        ...
+
+
+class ApiKeyUsage(Protocol):
+    def record_use(self, key_id: int, *, now: datetime) -> None:
+        """Record that the key was just used, independently of the request's own unit of
+        work: the use counts even if the request then fails (missing scope, rate limit)."""
         ...
 
 

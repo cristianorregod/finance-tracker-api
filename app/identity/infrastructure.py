@@ -5,7 +5,7 @@ from typing import cast
 
 from sqlalchemy import CheckConstraint, CursorResult, ForeignKey, String, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
 from app.core.db import Base, UTCDateTime
 from app.core.errors import ConflictError
@@ -260,3 +260,15 @@ class SqlAlchemyApiKeyRepository:
         self._session.execute(
             update(ApiKeyModel).where(ApiKeyModel.id == key_id).values(last_used_at=now)
         )
+
+
+class SqlAlchemyApiKeyUsage:
+    """``ApiKeyUsage`` in a short transaction of its own, committed right away."""
+
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    def record_use(self, key_id: int, *, now: datetime) -> None:
+        with self._session_factory() as session:
+            SqlAlchemyApiKeyRepository(session).touch(key_id, now=now)
+            session.commit()

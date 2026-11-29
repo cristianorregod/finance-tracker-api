@@ -352,3 +352,13 @@ class TestRateLimit:
 
         clock.advance(seconds=40)
         assert client.get("/v1/transactions", headers=first).status_code == 200
+
+
+def test_a_denied_request_still_counts_as_a_use(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    headers = _key_headers(_create_key(client, user_headers, "transactions:read"))
+
+    assert client.get("/v1/net-worth", headers=headers).status_code == 403
+
+    assert _list_keys(client, user_headers)[0]["last_used_at"] == "2026-01-15T12:00:00Z"

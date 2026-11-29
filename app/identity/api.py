@@ -26,6 +26,7 @@ from app.core.security import (
 from app.identity.domain import FULL_ACCESS_SCOPE, ApiKey, Principal, Role, Scope, TokenPair, User
 from app.identity.infrastructure import (
     SqlAlchemyApiKeyRepository,
+    SqlAlchemyApiKeyUsage,
     SqlAlchemyRefreshTokenRepository,
     SqlAlchemyUserRepository,
 )
@@ -178,10 +179,11 @@ def get_user_service(session: SessionDep, settings: SettingsDep, clock: ClockDep
     )
 
 
-def get_api_key_service(session: SessionDep, clock: ClockDep) -> ApiKeyService:
+def get_api_key_service(session: SessionDep, clock: ClockDep, request: Request) -> ApiKeyService:
     return ApiKeyService(
         api_keys=SqlAlchemyApiKeyRepository(session),
         users=SqlAlchemyUserRepository(session),
+        usage=SqlAlchemyApiKeyUsage(request.app.state.session_factory),
         clock=clock,
     )
 

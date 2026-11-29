@@ -27,6 +27,7 @@ from app.currencies.domain import DEFAULT_BASE_CURRENCY
 from app.identity.domain import (
     ApiKey,
     ApiKeyRepository,
+    ApiKeyUsage,
     RefreshToken,
     RefreshTokenRepository,
     Role,
@@ -230,9 +231,17 @@ class ApiKeyService:
     """API keys for integrations (iPhone Shortcuts, MCP): created and revoked from a session,
     then used as ``Authorization: Bearer ftk_...`` with a fixed set of scopes."""
 
-    def __init__(self, *, api_keys: ApiKeyRepository, users: UserRepository, clock: Clock) -> None:
+    def __init__(
+        self,
+        *,
+        api_keys: ApiKeyRepository,
+        users: UserRepository,
+        usage: ApiKeyUsage,
+        clock: Clock,
+    ) -> None:
         self._api_keys = api_keys
         self._users = users
+        self._usage = usage
         self._clock = clock
 
     def create_key(
@@ -294,5 +303,5 @@ class ApiKeyService:
         if user is None or not user.is_active:
             raise AuthenticationError(INVALID_API_KEY_MESSAGE)
         if api_key.last_used_at is None or now - api_key.last_used_at >= LAST_USED_RESOLUTION:
-            self._api_keys.touch(api_key.id, now=now)
+            self._usage.record_use(api_key.id, now=now)
         return api_key, user
