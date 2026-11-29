@@ -13,7 +13,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 | 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
 | 3 | Migración de datos y corte | Migración lista y aprobada ([diseño](design/phase-3-migration.md)); el corte se hace al final de la reconstrucción |
 | 4 | Captura desde iPhone (API keys) | Completa: backend y app ([diseño](design/phase-4-capture.md)), sin desplegar |
-| 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
+| 5 | Planificación (budgets, metas, deudas, recurrentes) | Backend completo ([diseño](design/phase-5-planning.md)); el frontend sigue |
 | 6 | Análisis con IA y MCP | Pendiente |
 
 ## Diagnóstico del sistema actual (resumen)
@@ -146,6 +146,26 @@ Pendiente: desplegar; crear los atajos en el iPhone y confirmar con una compra r
 - **Fondos y presupuesto**: vincular cada fondo a categorías del presupuesto, para que el gasto de esas categorías se compare con lo apartado en el fondo.
 - **Deudas**: tarjetas con próximo pago estimado según el ciclo; ficha opcional por crédito (cuota, número de cuotas, fecha de inicio) que muestra cuotas pagadas y restantes, sin tocar saldos.
 - **Recurrentes**: salario, arriendo, cuotas y suscripciones generan movimientos pendientes y una vista de próximos pagos.
+
+**Resultado del backend (2026-11-29):** implementado según el [diseño aprobado](design/phase-5-planning.md) en 8 commits (presupuestos; reportes de gasto diario y estado del presupuesto; fondos; metas; créditos; extracto estimado de tarjetas; plantillas y ocurrencias de recurrentes; próximos pagos). El API pasa de 426 a 624 pruebas, con los casos del recetario (4.1 a 4.7) y sus cifras exactas. Cinco migraciones nuevas (`budget_settings`, `budget_periods`, `budget_lines`, `fund_categories`, `goals`, `loans`, `recurrences`, `recurrence_occurrences` y el origen `recurrence` en `transactions`).
+
+- **Endpoints nuevos:** `budget-settings`, `budgets/{starts_on}/lines`, `accounts/{id}/fund-categories`, `goals`, `loans`, `recurrences` (con `confirm`, `skip` y deshacer por ocurrencia) y los reportes `budget-status`, `daily-spending`, `funds`, `card-statements` y `upcoming`. Las lecturas usan `reports:read` (los vínculos, `accounts:read`), las escrituras de planificación exigen sesión y confirmar u omitir exige `transactions:write`.
+- **Verificado en local** contra una base SQLite nueva con el servidor corriendo: el ciclo completo del fondo de mercado (4.2, siete pasos con saldo, disponible, por pagar, extracto por tarjeta y vista de diciembre) y el ritmo del presupuesto desde el día de pago (4.1, con quincenas y periodo heredado) dan las cifras del diseño; `card-statements` y `upcoming` responden con el extracto del 20 de noviembre y los próximos pagos ordenados por fecha; confirmar dos veces responde 409.
+
+Decisiones de implementación relevantes:
+
+- **Cambio del día de inicio:** guarda el periodo en curso solo si tiene líneas (propias o heredadas). Sin presupuesto no hay nada que conservar y el nuevo día aplica de inmediato, en línea con "solo se guarda cuando recibe líneas propias".
+- **Cobertura de las líneas:** una categoría con línea propia nunca cuenta otra vez en la línea de su grupo. La exclusividad grupo/categoría se valida al escribir; si mover una categoría de grupo deja ambas, el invariante Σ líneas + sin presupuestar = total se mantiene. Al unir categorías, las líneas de categoría se suman a la línea del grupo cuando quedarían las dos.
+- **Sin presupuestar:** el total incluye categorías con más devoluciones que gastos (negativas) para conservar el invariante; la lista solo muestra las de gasto positivo. "Justo al ritmo" es una diferencia menor a 1.000 unidades de la moneda base.
+- **Reporte de fondos "a una fecha" (`on`):** todas las cifras usan los movimientos hasta ese día. En la vista del periodo los aportes se derivan para que siempre cuadre, incluso en el periodo del primer vínculo. El "por pagar del extracto" de cada tarjeta nunca es negativo; el "por pagar" total sí puede serlo y entonces se marca `overpaid`.
+- **Vínculos de fondos:** el `PUT` recibe `category_ids` y un `starts_on` opcional. Un vínculo nuevo nunca se solapa con uno cerrado de otro fondo (empieza al día siguiente); volver a agregar una categoría al mismo fondo reabre su vínculo; los que salen se cierran hoy (o se borran si aún no empezaban). Un grupo y una de sus categorías no se vinculan juntos.
+- **Metas:** el aporte del periodo son las transferencias netas recibidas en el periodo de presupuesto actual; el total en metas se valora con la tasa más reciente y es nulo si falta una tasa. Solo existe `archive` (como en el diseño), sin desarchivar.
+- **Créditos:** la categoría debe ser una categoría de gasto dentro de un grupo; el total mensual excluye fichas terminadas; el ingreso promedio usa los 3 meses calendario completos anteriores. `POST /loans` acepta `add_to_upcoming`, que crea en la misma transacción un recurrente mensual desde la próxima cuota hasta la última (exige la cuenta que paga, en moneda base). Borrar una ficha conserva su recurrente.
+- **Extracto de tarjetas:** se calcula a hoy, en la moneda de la tarjeta; con día de corte pero sin día de pago no hay fecha límite.
+- **Recurrentes:** `DELETE …/occurrences/{due_on}` deshace también una confirmación (el movimiento se conserva). Vincular un movimiento exige el mismo tipo. La coincidencia ofrece a cada ocurrencia, de la más antigua a la más nueva, el movimiento sin vínculo más cercano a ±3 días, y cada movimiento a una sola. Próximos pagos lista desde 60 días atrás hasta `days` (1 a 92) e incluye los pagos de tarjetas con día de corte y de pago y saldo a pagar.
+- **Integridad:** unir categorías también mueve las plantillas de recurrentes (además de líneas, vínculos y fichas); borrar una categoría o cuenta usada por cualquiera de ellos responde 409.
+
+Pendiente: el frontend de la fase (navegación, Presupuestos, Inicio con ritmo, fondos y extracto en Cuentas, Metas, Créditos y Próximos pagos) y desplegar.
 
 ### Fase 6 · Análisis con IA y MCP
 

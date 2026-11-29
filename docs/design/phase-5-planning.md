@@ -1,6 +1,6 @@
 # Diseño Fase 5 — Planificación
 
-Estado: aprobado (2026-11-29).
+Estado: aprobado (2026-11-29); backend implementado, frontend pendiente.
 
 Alcance: presupuestos por periodo, fondos vinculados a categorías, metas, fichas de crédito, recurrentes y próximos pagos, con sus reportes y pantallas. Cierra dos vacíos de la Fase 2: la serie de gasto diario y el saldo de corte de las tarjetas.
 

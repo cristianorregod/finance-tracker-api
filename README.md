@@ -113,8 +113,13 @@ Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logo
 | Accounts | `GET /v1/accounts?include_archived` · `POST /v1/accounts` (optional `opening_balance`) · `GET`/`PATCH`/`DELETE /v1/accounts/{id}` · `POST /v1/accounts/{id}/archive`, `/unarchive` |
 | Categories | `GET /v1/categories?include_archived` (tree) · `POST /v1/categories` · `PATCH`/`DELETE /v1/categories/{id}` · `POST /v1/categories/{id}/archive`, `/unarchive`, `/merge` |
 | Transactions | `GET /v1/transactions` (filters, cursor pagination) · `POST /v1/transactions` · `POST /v1/transactions/batch` · `GET`/`PATCH`/`DELETE /v1/transactions/{id}` (`?delete_group=true`) |
-| Reports | `GET /v1/net-worth` · `GET /v1/reports/cash-flow?from&to` · `GET /v1/reports/spending-by-category?from&to` |
+| Reports | `GET /v1/net-worth` · `GET /v1/reports/cash-flow?from&to` · `GET /v1/reports/spending-by-category?from&to` · `GET /v1/reports/daily-spending?from&to` (max 92 days) · `GET /v1/reports/card-statements` |
 | Quick entries | `POST /v1/quick-entries` (`Idempotency-Key` optional) · `POST /v1/quick-entries/preview` |
+| Budgets | `GET`/`PUT /v1/budget-settings` · `PUT /v1/budgets/{starts_on}/lines` · `PUT`/`DELETE /v1/budgets/{starts_on}/lines/{category_id}` · `GET /v1/reports/budget-status?on` |
+| Funds | `GET`/`PUT /v1/accounts/{id}/fund-categories` · `GET /v1/reports/funds?on` |
+| Goals | `GET /v1/goals?include_archived` · `POST /v1/goals` · `PATCH`/`DELETE /v1/goals/{id}` · `POST /v1/goals/{id}/archive` |
+| Loans | `GET /v1/loans?include_archived` · `POST /v1/loans` (optional `add_to_upcoming`) · `PATCH`/`DELETE /v1/loans/{id}` · `POST /v1/loans/{id}/archive` |
+| Recurrences | `GET`/`POST /v1/recurrences` · `PATCH`/`DELETE /v1/recurrences/{id}` · `POST /v1/recurrences/{id}/occurrences/{due_on}/confirm`, `/skip` · `DELETE /v1/recurrences/{id}/occurrences/{due_on}` · `GET /v1/reports/upcoming?days` |
 
 Account responses include `balance`, `balance_base` and, for credit cards, `available_credit`.
 Accounts also take `aliases` (e.g. `visa`, `bdb`, `1234`), stored as lowercase words without
@@ -140,6 +145,14 @@ creation; only its SHA-256 hash is stored. Each key has scopes: `transactions:wr
 a signed-in session. Keys are rate limited per process (429 with `Retry-After`). See
 [`docs/design/phase-4-capture.md`](docs/design/phase-4-capture.md).
 
+**Planning** (Phase 5, see [`docs/design/phase-5-planning.md`](docs/design/phase-5-planning.md))
+never changes balances: spending, pace, rollover, a fund's available money, goal progress and
+loan installments are computed when read. A budget period is saved only when it gets lines of
+its own; until then it inherits the last saved one. Confirming a recurrence is the only planning
+action that writes to the ledger (`source=recurrence`). Reads use `reports:read` (fund links,
+`accounts:read`), planning writes need a session, and confirming or skipping an occurrence
+needs `transactions:write`.
+
 Refresh tokens are single-use. Presenting one that was already rotated is treated as theft:
 every token of that session (its "family") is revoked.
 
@@ -153,9 +166,14 @@ app/
   accounts/      bank accounts, cash, wallets, investments, funds (assets) and credit cards
   categories/    income and expense categories (group → category) and the default tree
   transactions/  movements and their account entries (the ledger)
-  reports/       computed balances, net worth, cash flow and spending (SQL aggregates)
+  reports/       computed balances, net worth, cash flow, spending and card statements
   migration/     Phase 3 import of the legacy database, reconciliation and report
   quick_entries/ Phase 4 one-line capture (iPhone Shortcuts): parser, Siri reply, idempotency
+  budgets/       Phase 5 budget settings, periods and lines; budget status (pace, rollover)
+  funds/         fund accounts that cover categories: available money and what they owe
+  goals/         savings goals on an asset account
+  loans/         loan cards that count installments by calendar
+  recurrences/   recurring templates, their occurrences and upcoming payments
   health.py      GET /health
   main.py        create_app() factory
   cli.py         admin commands
