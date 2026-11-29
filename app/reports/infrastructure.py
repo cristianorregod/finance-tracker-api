@@ -5,7 +5,7 @@ from datetime import date
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from app.reports.domain import MonthlyTotals
+from app.reports.domain import CardEntry, MonthlyTotals
 from app.transactions.domain import TransactionKind
 from app.transactions.infrastructure import TransactionEntryModel, TransactionModel
 
@@ -83,3 +83,22 @@ class SqlAlchemyReportRepository:
             .group_by(_Transaction.occurred_on)
         )
         return {day: int(total) for day, total in self._session.execute(query)}
+
+    def card_entries(self, account_ids: list[int], until: date) -> list[CardEntry]:
+        if not account_ids:
+            return []
+        query = (
+            select(_Entry.account_id, _Transaction.occurred_on, _Transaction.kind, _Entry.amount)
+            .join(_Transaction, _Entry.transaction_id == _Transaction.id)
+            .where(_Entry.account_id.in_(account_ids), _Transaction.occurred_on <= until)
+            .order_by(_Transaction.occurred_on, _Entry.id)
+        )
+        return [
+            CardEntry(
+                account_id=account_id,
+                occurred_on=occurred_on,
+                kind=TransactionKind(kind),
+                amount=amount,
+            )
+            for account_id, occurred_on, kind, amount in self._session.execute(query)
+        ]

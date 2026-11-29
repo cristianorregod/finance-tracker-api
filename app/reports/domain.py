@@ -8,6 +8,7 @@ from typing import Protocol
 from app.accounts.domain import Account
 from app.categories.domain import Category
 from app.currencies.domain import Currency, Money
+from app.transactions.domain import TransactionKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,36 @@ class DailySpendingReport:
 
 
 @dataclass(frozen=True, slots=True)
+class CardEntry:
+    account_id: int
+    occurred_on: date
+    kind: TransactionKind
+    # Signed, in the card currency.
+    amount: int
+
+
+@dataclass(frozen=True, slots=True)
+class CardStatement:
+    """A card's estimated statement. The ledger uses purchase dates and the bank posting
+    dates, so these figures are estimates."""
+
+    account: Account
+    # Current balance (negative is debt), in the card currency.
+    balance: Money
+    # Without a statement day only the current debt is known: the statement fields are None.
+    statement_on: date | None
+    statement_balance: Money | None
+    # Transfers received after the statement (payments).
+    payments_since: Money | None
+    # max(0, −statement balance − payments), or the current debt without a statement day.
+    amount_due: Money
+    # The first payment day after the statement; None without a payment day.
+    due_on: date | None
+    # Spending (expenses minus refunds) after the statement.
+    current_cycle: Money | None
+
+
+@dataclass(frozen=True, slots=True)
 class MonthlyTotals:
     month: str
     income_base: int
@@ -117,4 +148,8 @@ class ReportRepository(Protocol):
 
     def daily_spending(self, user_id: int, start: date, end: date) -> dict[date, int]:
         """Net expenses (expenses minus refunds) per day with spending, in base minor units."""
+        ...
+
+    def card_entries(self, account_ids: list[int], until: date) -> list[CardEntry]:
+        """Entries of the given accounts dated on or before ``until``."""
         ...

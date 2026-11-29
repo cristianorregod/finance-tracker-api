@@ -12,11 +12,13 @@ from app.accounts.infrastructure import SqlAlchemyAccountRepository
 from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.core.clock import Clock
 from app.core.db import SessionDep
+from app.currencies.domain import Money
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService
 from app.identity.api import ClockDep, ReportsReader
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.reports.domain import (
+    CardStatement,
     CashFlow,
     CategorySpending,
     DailySpendingReport,
@@ -185,6 +187,53 @@ class DailySpendingResponse(BaseModel):
         )
 
 
+class CardStatementResponse(BaseModel):
+    account_id: int
+    name: str
+    # Every amount is in the card currency.
+    currency: str
+    statement_day: int | None
+    payment_due_day: int | None
+    # Current balance (negative is debt).
+    balance: str
+    # Null without a statement day: then amount_due is the current debt.
+    statement_on: dt.date | None
+    statement_balance: str | None
+    payments_since_statement: str | None
+    amount_due: str
+    due_on: dt.date | None
+    # Spending after the statement (the cycle in progress).
+    current_cycle: str | None
+    # Always true: the ledger uses purchase dates and the bank uses posting dates.
+    is_estimate: bool = True
+
+    @classmethod
+    def from_domain(cls, statement: CardStatement) -> "CardStatementResponse":
+        def optional(money: Money | None) -> str | None:
+            return money.to_decimal_string() if money is not None else None
+
+        return cls(
+            account_id=statement.account.id,
+            name=statement.account.name,
+            currency=statement.account.currency,
+            statement_day=statement.account.statement_day,
+            payment_due_day=statement.account.payment_due_day,
+            balance=statement.balance.to_decimal_string(),
+            statement_on=statement.statement_on,
+            statement_balance=optional(statement.statement_balance),
+            payments_since_statement=optional(statement.payments_since),
+            amount_due=statement.amount_due.to_decimal_string(),
+            due_on=statement.due_on,
+            current_cycle=optional(statement.current_cycle),
+        )
+
+
+class CardStatementsResponse(BaseModel):
+    # Today in the user's timezone: the statements are the last ones on or before it.
+    on: dt.date
+    cards: list[CardStatementResponse]
+
+
 # --- Dependencies ------------------------------------------------------------------------
 
 
@@ -235,3 +284,14 @@ def read_daily_spending(
 ) -> DailySpendingResponse:
     """Net spending per day and its running total; at most 92 days."""
     return DailySpendingResponse.from_domain(reports.daily_spending(principal.user_id, start, end))
+
+
+@router.get("/reports/card-statements", response_model=CardStatementsResponse)
+def read_card_statements(
+    principal: ReportsReader, reports: ReportServiceDep
+) -> CardStatementsResponse:
+    """The estimated statement of every active credit card."""
+    today, statements = reports.card_statements(principal.user_id)
+    return CardStatementsResponse(
+        on=today, cards=[CardStatementResponse.from_domain(item) for item in statements]
+    )

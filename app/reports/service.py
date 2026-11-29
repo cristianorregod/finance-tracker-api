@@ -1,19 +1,27 @@
-"""Report use cases: balances, net worth, cash flow and spending by category."""
+"""Report use cases: balances, net worth, cash flow, spending and card statements."""
 
 from collections.abc import Sequence
 from datetime import date, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from app.accounts.domain import Account, AccountKind, AccountType
+from app.accounts.domain import (
+    Account,
+    AccountKind,
+    AccountType,
+    last_statement_on,
+    payment_due_after,
+)
 from app.categories.domain import Category
-from app.core.clock import Clock
+from app.core.clock import Clock, local_today
 from app.core.errors import DomainValidationError, NotFoundError
 from app.currencies.domain import Currency, ExchangeRateMissingError, Money, get_currency
 from app.currencies.service import ExchangeRateService
 from app.identity.domain import User
 from app.reports.domain import (
     AccountBalance,
+    CardEntry,
+    CardStatement,
     CashFlow,
     CategorySpending,
     DailySpending,
@@ -24,6 +32,7 @@ from app.reports.domain import (
     ReportRepository,
     SpendingReport,
 )
+from app.transactions.domain import TransactionKind
 
 # Longest range of the daily spending report (a quarter).
 MAX_DAILY_SPENDING_DAYS = 92
@@ -206,6 +215,21 @@ class ReportService:
             currency=base, start=start, end=end, total=Money(cumulative, base), days=tuple(days)
         )
 
+    def card_statements(self, user_id: int) -> tuple[date, list[CardStatement]]:
+        """Today and the estimated statement of every active credit card: the last statement
+        (cut-off) on or before today, what is due after the payments received since, the due
+        date and the spending of the cycle in progress."""
+        today = local_today(self._clock, self._user(user_id).timezone)
+        cards = [
+            account
+            for account in self._accounts.list(user_id, include_archived=False)
+            if account.type is AccountType.CREDIT_CARD
+        ]
+        entries: dict[int, list[CardEntry]] = {card.id: [] for card in cards}
+        for entry in self._reports.card_entries(list(entries), today):
+            entries[entry.account_id].append(entry)
+        return today, [_card_statement(card, entries[card.id], today) for card in cards]
+
     def _value(self, user: User, money: Money) -> Money:
         """Value in the base currency with the most recent rate on or before today."""
         today = self._clock.now().astimezone(ZoneInfo(user.timezone)).date()
@@ -216,3 +240,45 @@ class ReportService:
         if user is None:
             raise NotFoundError("User not found")
         return user
+
+
+_SPENDING_KINDS = (TransactionKind.EXPENSE, TransactionKind.REFUND)
+
+
+def _card_statement(card: Account, entries: Sequence[CardEntry], today: date) -> CardStatement:
+    currency = get_currency(card.currency)
+    balance = sum(entry.amount for entry in entries)
+    if card.statement_day is None:
+        return CardStatement(
+            account=card,
+            balance=Money(balance, currency),
+            statement_on=None,
+            statement_balance=None,
+            payments_since=None,
+            amount_due=Money(max(0, -balance), currency),
+            due_on=None,
+            current_cycle=None,
+        )
+    statement_on = last_statement_on(today, card.statement_day)
+    statement_balance = sum(entry.amount for entry in entries if entry.occurred_on <= statement_on)
+    after = [entry for entry in entries if entry.occurred_on > statement_on]
+    payments = sum(
+        entry.amount
+        for entry in after
+        if entry.kind is TransactionKind.TRANSFER and entry.amount > 0
+    )
+    cycle = sum(-entry.amount for entry in after if entry.kind in _SPENDING_KINDS)
+    return CardStatement(
+        account=card,
+        balance=Money(balance, currency),
+        statement_on=statement_on,
+        statement_balance=Money(statement_balance, currency),
+        payments_since=Money(payments, currency),
+        amount_due=Money(max(0, -statement_balance - payments), currency),
+        due_on=(
+            payment_due_after(statement_on, card.payment_due_day)
+            if card.payment_due_day is not None
+            else None
+        ),
+        current_cycle=Money(cycle, currency),
+    )
