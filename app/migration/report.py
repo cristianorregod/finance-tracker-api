@@ -72,6 +72,7 @@ ACCOUNT_TYPE_LABELS = {
     AccountType.CASH: "efectivo",
     AccountType.DIGITAL_WALLET: "billetera",
     AccountType.INVESTMENT: "inversión",
+    AccountType.FUND: "fondo",
     AccountType.CREDIT_CARD: "tarjeta de crédito",
 }
 

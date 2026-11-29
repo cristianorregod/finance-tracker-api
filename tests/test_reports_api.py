@@ -246,6 +246,62 @@ def test_net_worth_skips_excluded_accounts_but_keeps_archived_ones(
     assert "Old" in names
 
 
+def test_a_fund_is_an_asset_that_pays_the_card_without_counting_twice(
+    client: TestClient, user_headers: dict[str, str], ids: dict[str, int]
+) -> None:
+    fund = create_account(client, user_headers, name="Fondo Ropa", type="fund")["id"]
+    # Contribution, purchase on the card, card paid from the fund, then a reconciliation
+    # that absorbs the fund's yield.
+    create_transaction(
+        client,
+        user_headers,
+        kind="transfer",
+        from_account_id=ids["checking"],
+        to_account_id=fund,
+        amount="500000",
+        occurred_on="2026-01-02",
+    )
+    _expense(client, user_headers, ids["card"], ids["clothes"], "180000", "2026-01-05")
+    create_transaction(
+        client,
+        user_headers,
+        kind="transfer",
+        from_account_id=fund,
+        to_account_id=ids["card"],
+        amount="180000",
+        occurred_on="2026-01-08",
+    )
+    create_transaction(
+        client,
+        user_headers,
+        kind="adjustment",
+        account_id=fund,
+        amount="1500",
+        description="Ajuste de conciliación",
+        occurred_on="2026-01-12",
+    )
+
+    assert _account(client, user_headers, fund)["balance"] == "321500"
+    report = _net_worth(client, user_headers)
+    assert _totals(report) == ("2821500", "0", "2821500")
+    lines = {line["account_id"]: line for line in report["accounts"]}
+    assert (lines[fund]["kind"], lines[fund]["balance"]) == ("asset", "321500")
+    cash_flow = client.get(
+        "/v1/reports/cash-flow",
+        params={"from": "2026-01-01", "to": "2026-01-31"},
+        headers=user_headers,
+    ).json()
+    # Only the card purchase counts: transfers and the adjustment are neither income nor
+    # spending.
+    assert (cash_flow["income"], cash_flow["expenses"]) == ("0", "180000")
+    spending = client.get(
+        "/v1/reports/spending-by-category",
+        params={"from": "2026-01-01", "to": "2026-01-31"},
+        headers=user_headers,
+    ).json()
+    assert spending["total"] == "180000"
+
+
 def test_reports_only_include_the_callers_data(
     client: TestClient,
     user_headers: dict[str, str],

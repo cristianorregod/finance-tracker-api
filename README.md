@@ -131,7 +131,7 @@ app/
   core/          config, database, errors, security, clock, HTTP helpers
   identity/      users and auth
   currencies/    currency registry, Money, exchange rates and the TRM sync (trm.py)
-  accounts/      bank accounts, cash, wallets, investments (assets) and credit cards
+  accounts/      bank accounts, cash, wallets, investments, funds (assets) and credit cards
   categories/    income and expense categories (group → category) and the default tree
   transactions/  movements and their account entries (the ledger)
   reports/       computed balances, net worth, cash flow and spending (SQL aggregates)

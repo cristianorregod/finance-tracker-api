@@ -31,7 +31,7 @@ Fuera de alcance (fases posteriores): budgets, metas, seguimiento de créditos y
 | `id` | int PK | |
 | `user_id` | FK users | |
 | `name` | str(60) | Único por usuario, sin distinguir mayúsculas |
-| `type` | enum | `checking`, `savings`, `cash`, `digital_wallet`, `investment` (activos) · `credit_card` (pasivo). El `kind` (`asset`/`liability`) se deriva del tipo |
+| `type` | enum | `checking`, `savings`, `cash`, `digital_wallet`, `investment`, `fund` (activos) · `credit_card` (pasivo). El `kind` (`asset`/`liability`) se deriva del tipo. Un `fund` es un bolsillo de dinero apartado para un fin (por ejemplo, viajes o imprevistos) |
 | `currency` | ISO 4217 | `COP`, `USD`. No se puede cambiar si la cuenta tiene movimientos |
 | `institution` | str nullable | Banco o app |
 | `icon`, `color` | str nullable | |
@@ -119,6 +119,9 @@ Además:
 | Devolución de una compra | `refund` · TC +80.000 · Personal > Ropa |
 | Retiro en cajero | `transfer` · Banco A → Efectivo |
 | Ahorro a una cuenta de ahorros | `transfer` · Nómina → Cuenta de ahorros (las metas se asocian en la Fase 5) |
+| Aporte a un fondo | `transfer` · Nómina → Fondo Viaje |
+| Compra con tarjeta que se paga con un fondo | `expense` en la TC al comprar; al pagar, `transfer` · Fondo Viaje → TC (no cuenta doble) |
+| Rendimientos de un fondo | No se registran: al conciliar, un `adjustment` absorbe la diferencia y no cuenta como ingreso |
 | El saldo real no coincide con el calculado | `adjustment` por la diferencia ("Ajuste de conciliación") |
 
 ## 5. Tasas de cambio

@@ -22,6 +22,8 @@ class AccountType(StrEnum):
     CASH = "cash"
     DIGITAL_WALLET = "digital_wallet"
     INVESTMENT = "investment"
+    # Money set aside for a purpose, e.g. a bank "pocket" for travel or emergencies.
+    FUND = "fund"
     CREDIT_CARD = "credit_card"
 
 

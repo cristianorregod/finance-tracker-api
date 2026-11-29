@@ -70,6 +70,36 @@ def test_create_credit_card(client: TestClient, user_headers: dict[str, str]) ->
     assert (body["statement_day"], body["payment_due_day"]) == (25, 10)
 
 
+def test_create_fund(client: TestClient, user_headers: dict[str, str]) -> None:
+    body = _create(
+        client,
+        user_headers,
+        name="Fondo Viaje",
+        type="fund",
+        currency="COP",
+        institution="Banco A",
+        opening_balance="250000",
+    )
+
+    assert (body["type"], body["kind"]) == ("fund", "asset")
+    assert (body["balance"], body["available_credit"]) == ("250000", None)
+    listed = client.get("/v1/accounts", headers=user_headers).json()
+    assert [(item["name"], item["type"]) for item in listed] == [("Fondo Viaje", "fund")]
+
+
+def test_card_fields_are_rejected_on_funds(
+    client: TestClient, user_headers: dict[str, str]
+) -> None:
+    response = client.post(
+        "/v1/accounts",
+        json={"name": "Fondo", "type": "fund", "currency": "COP", "credit_limit": "100"},
+        headers=user_headers,
+    )
+
+    assert response.status_code == 422
+    assert "only allowed on credit_card" in response.json()["error"]["message"]
+
+
 def test_usd_account_keeps_cents(client: TestClient, user_headers: dict[str, str]) -> None:
     body = _create(
         client,

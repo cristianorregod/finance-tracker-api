@@ -28,11 +28,12 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 ## Modelo de dominio objetivo
 
-- **Cuentas**: `kind` = `asset` | `liability`, con subtipos (corriente, ahorro, efectivo, billetera, inversión | tarjeta de crédito). Saldo con signo y **calculado** a partir de los movimientos. Las tarjetas guardan cupo, día de corte y día de pago. El disponible de una tarjeta es cupo + saldo.
+- **Cuentas**: `kind` = `asset` | `liability`, con subtipos (corriente, ahorro, efectivo, billetera, inversión, fondo | tarjeta de crédito). Saldo con signo y **calculado** a partir de los movimientos. Las tarjetas guardan cupo, día de corte y día de pago. El disponible de una tarjeta es cupo + saldo.
 - **Movimientos**: `income` | `expense` | `transfer`, con `group_id` para operaciones de varias partes (por ejemplo, una compra dividida entre categorías). Categoría obligatoria en ingresos y gastos.
 - **Pago de tarjeta** = transferencia de un activo a la tarjeta (el gasto ya se contó al comprar).
 - **Cuota de crédito** = un gasto en la categoría Créditos por el valor total debitado, sin separar capital, intereses ni seguro. Los créditos no son cuentas.
 - **Ahorro** = transferencia a una cuenta de ahorro, con **metas** asociadas (objetivo, fecha, aportes).
+- **Fondo** = bolsillo de dinero apartado para un fin (cuenta `fund`). Aportar es una transferencia al fondo; pagar la tarjeta con el fondo es una transferencia fondo → tarjeta. Los rendimientos no se registran: una conciliación periódica (`adjustment`, que no cuenta como ingreso ni gasto) iguala el saldo real.
 - **Categorías** en árbol (grupo → categoría), tipadas como ingreso o gasto.
 - **Budgets**: plan por periodo compuesto por líneas por categoría o grupo. El gasto se calcula; superar una línea se señala y nunca se bloquea. Lo no presupuestado cae en "Sin presupuestar". Los pagos de tarjeta no llevan categoría para no contar doble.
 - **Recurrentes**: reglas que generan movimientos pendientes de confirmar y una vista de próximos pagos.
@@ -129,6 +130,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 
 - **Budgets**: periodo mensual con día de inicio configurable (por ejemplo, día de pago) y vista por quincena; líneas por categoría o grupo; arrastre opcional; "Sin presupuestar"; ritmo de gasto; nunca bloquea.
 - **Metas**: objetivo, fecha, aporte mensual sugerido y cuenta asociada.
+- **Fondos y presupuesto**: vincular cada fondo a categorías del presupuesto, para que el gasto de esas categorías se compare con lo apartado en el fondo.
 - **Deudas**: tarjetas con próximo pago estimado según el ciclo; ficha opcional por crédito (cuota, número de cuotas, fecha de inicio) que muestra cuotas pagadas y restantes, sin tocar saldos.
 - **Recurrentes**: salario, arriendo, cuotas y suscripciones generan movimientos pendientes y una vista de próximos pagos.
 

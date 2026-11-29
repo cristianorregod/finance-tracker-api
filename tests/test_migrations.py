@@ -1,11 +1,14 @@
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import Connection, inspect, text
+from sqlalchemy.exc import IntegrityError
 
+from app.accounts.domain import AccountType
 from app.core.config import Settings
 from app.core.db import Base, create_db_engine
 from tests.support import build_settings
@@ -13,6 +16,7 @@ from tests.support import build_settings
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 IDENTITY_REVISION = "09a60270aa18"
 CURRENCIES_REVISION = "d87584a7bb39"
+TRANSACTIONS_REVISION = "71a045d6dfc5"
 
 
 def _alembic_config(settings: Settings) -> Config:
@@ -77,5 +81,50 @@ def test_existing_users_get_cop_as_base_currency(tmp_path: Path) -> None:
                 text("SELECT base_currency FROM users WHERE email = 'old@example.com'")
             )
         assert base_currency == "COP"
+    finally:
+        engine.dispose()
+
+
+def _insert_account(connection: Connection, name: str, account_type: str) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO accounts (user_id, name, normalized_name, type, currency, "
+            "include_in_net_worth, is_archived, sort_order, created_at, updated_at) "
+            "VALUES (1, :name, :name, :type, 'COP', 1, 0, 0, '2026-01-01 00:00:00', "
+            "'2026-01-01 00:00:00')"
+        ),
+        {"name": name, "type": account_type},
+    )
+
+
+def test_fund_type_is_accepted_after_upgrading_and_keeps_existing_data(tmp_path: Path) -> None:
+    settings = build_settings(database_url=f"sqlite:///{tmp_path / 'migrations.db'}")
+    config = _alembic_config(settings)
+    engine = create_db_engine(settings)
+
+    try:
+        command.upgrade(config, TRANSACTIONS_REVISION)
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO users (email, name, password_hash, role, timezone, is_active, "
+                    "base_currency, created_at, updated_at) VALUES ('old@example.com', 'Old', "
+                    "'x', 'USER', 'America/Bogota', 1, 'COP', '2026-01-01 00:00:00', "
+                    "'2026-01-01 00:00:00')"
+                )
+            )
+            _insert_account(connection, "existing", "checking")
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            _insert_account(connection, "too early", "fund")
+
+        command.upgrade(config, "head")
+
+        with engine.begin() as connection:
+            for account_type in AccountType:
+                _insert_account(connection, f"new {account_type}", account_type.value)
+            names = connection.scalars(text("SELECT name FROM accounts ORDER BY id")).all()
+        assert names == ["existing", *(f"new {account_type}" for account_type in AccountType)]
+        with pytest.raises(IntegrityError), engine.begin() as connection:
+            _insert_account(connection, "unknown", "loan")
     finally:
         engine.dispose()
