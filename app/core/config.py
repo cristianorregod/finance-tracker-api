@@ -1,8 +1,8 @@
 """Application settings, loaded from environment variables and an optional ``.env`` file.
 
-The new API deliberately ignores the legacy ``TURSO_DATABASE_URL`` / ``TURSO_AUTH_TOKEN``
-variables: those point to the old production database, and the new API uses its own database
-configured through ``DATABASE_URL`` / ``DATABASE_AUTH_TOKEN``.
+The ``TURSO_DATABASE_URL`` / ``TURSO_AUTH_TOKEN`` variables of the previous API are deliberately
+ignored: they point to the old database (the source of the Phase 3 data migration). This API
+uses its own database, configured through ``DATABASE_URL`` / ``DATABASE_AUTH_TOKEN``.
 """
 
 import logging

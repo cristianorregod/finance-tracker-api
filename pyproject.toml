@@ -27,18 +27,6 @@ dev = [
 [tool.ruff]
 target-version = "py313"
 line-length = 100
-# Legacy API (removed in Phase 2): not linted or formatted.
-extend-exclude = [
-    "./main.py",
-    "./test.py",
-    "./config",
-    "./models",
-    "./routes",
-    "./schemas",
-    "./services",
-    "./middlewares",
-    "./utils",
-]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

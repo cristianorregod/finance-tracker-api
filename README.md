@@ -1,12 +1,8 @@
 # Finance Tracker API
 
-Personal finance API (FastAPI + SQLAlchemy 2 + Turso/libSQL), being rebuilt in phases.
-See [`docs/rebuild-plan.md`](docs/rebuild-plan.md).
-
-> **Two codebases live here until Phase 2.** The new API is the `app/` package. The legacy
-> API (`main.py`, `config/`, `models/`, `routes/`, `schemas/`, `services/`, `middlewares/`,
-> `utils/`, `requirements.txt`) still runs production and will be removed in Phase 2. Ruff
-> and CI only check the new code.
+Personal finance API: a multi-currency ledger with accounts, categories, transactions, exchange
+rates, computed balances, net worth and reports. Built with FastAPI, SQLAlchemy 2 and
+SQLite/Turso (libSQL). See [`docs/rebuild-plan.md`](docs/rebuild-plan.md) for the roadmap.
 
 ## Quick path
 
@@ -39,9 +35,6 @@ current directory. Empty values count as unset. See [`.env.example`](.env.exampl
 | `SQL_ECHO` | `false` | Logs SQL **with parameters**: local debugging only |
 | `LOG_LEVEL` | `INFO` | |
 
-The new API never reads the legacy `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` variables: it
-uses its own database, separate from the legacy production database.
-
 ## Migrations
 
 Alembic reads the database URL from the same settings as the app.
@@ -54,75 +47,65 @@ uv run alembic downgrade base                       # drop everything (local onl
 
 `tests/test_migrations.py` fails when the models and the migrations drift apart.
 
-## Creating users
+## Admin commands
 
-There is no public sign-up. Create users with the CLI (the password is prompted twice), or
-as an admin with `POST /v1/users`.
+All commands use the same settings as the app (`DATABASE_URL`, ...).
 
 ```bash
+# Users. There is no public sign-up; admins can also use POST /v1/users.
 uv run python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--timezone TZ]
 echo "$PASSWORD" | uv run python -m app.cli create-user --email E --name N --password-stdin
-```
 
-New users start with a default category tree (Spanish names, editable). For users created
-before it existed, create it with the idempotent command below (users that already have
-categories are skipped):
-
-```bash
+# Default category tree for users that have no categories yet (idempotent).
 uv run python -m app.cli categories seed-defaults
-```
 
-## Exchange rates
-
-Rates are public data shared by every user, quoted in COP per unit of the foreign currency.
-The official TRM (COP per USD) comes from the datos.gov.co open-data portal. The sync is
-idempotent and never overwrites a rate entered manually with `PUT /v1/exchange-rates/...`.
-
-```bash
+# Official COP/USD TRM from datos.gov.co (idempotent; manual rates are kept).
 uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
-uv run python -m app.cli fx recalculate-base --currency USD --from 2026-01-01
+
+# Recompute base-currency amounts of movements in a currency, e.g. after fixing a rate.
+uv run python -m app.cli fx recalculate-base --currency USD --from 2026-01-01 [--to 2026-01-31]
 ```
 
-Each movement stores its amount in the user's base currency (`amount_base`), valued with the
-rate of its date or the most recent previous one. Writing a rate (`PUT` or the TRM sync)
-revalues the movements that use it; `recalculate-base` does it on demand.
+`create-user` prompts for the password twice unless `--password-stdin` is given. New users
+start with the default category tree (Spanish names, editable).
+
+## How the ledger works
+
+- **Balances are never stored.** An account's balance is the sum of its movements' entries.
+  Assets are positive; credit cards (the only liability) are negative.
+- **Movements** are `income`, `expense`, `refund`, `transfer` or `adjustment`. Each one has one
+  entry (or two for a transfer) with a signed amount in the account currency. Paying a card
+  is a transfer, not an expense. Loan installments are expenses in the "Créditos" category.
+- **Exact amounts.** Amounts are integers in minor units (COP and USD use 2 decimals) and
+  travel as decimal strings (`"45000"`, `"12.50"`), never as JSON numbers.
+- **Multi-currency.** Each entry also stores `amount_base`, its value in the user's base
+  currency (COP) with the rate of its date or the most recent previous one. A movement in a
+  currency without any rate is rejected. Writing a rate (`PUT` or the TRM sync) revalues the
+  movements that use it. Exchange rates are public data, quoted in COP per unit.
+- **Net worth** values foreign balances with the most recent rate. **Reports** use
+  `amount_base`: refunds reduce spending; transfers and adjustments are excluded.
 
 ## API (v1)
 
-| Method | Path | Auth | Purpose |
-|---|---|---|---|
-| `GET` | `/health` | — | Checks the database connection |
-| `POST` | `/v1/auth/login` | — | Email + password → access and refresh tokens |
-| `POST` | `/v1/auth/refresh` | — | Rotates the refresh token and returns a new pair |
-| `POST` | `/v1/auth/logout` | — | Revokes the session behind a refresh token |
-| `GET` | `/v1/me` | Bearer | Current user |
-| `POST` | `/v1/users` | Bearer, admin | Creates a user |
-| `GET` | `/v1/exchange-rates?currency&from&to` | Bearer | Exchange rates (COP per unit), newest first |
-| `PUT` | `/v1/exchange-rates/{currency}/{date}` | Bearer, admin | Sets a manual rate for a day |
-| `GET` | `/v1/accounts?include_archived` | Bearer | The caller's accounts with computed balances |
-| `POST` | `/v1/accounts` | Bearer | Creates an account (optional `opening_balance`) |
-| `GET`, `PATCH`, `DELETE` | `/v1/accounts/{id}` | Bearer | Reads, updates or deletes (only without movements) |
-| `POST` | `/v1/accounts/{id}/archive`, `/unarchive` | Bearer | Archives or restores an account |
-| `GET` | `/v1/categories?include_archived` | Bearer | The caller's category tree (groups and categories) |
-| `POST` | `/v1/categories` | Bearer | Creates a group (with `kind`) or a category (with `parent_id`) |
-| `PATCH`, `DELETE` | `/v1/categories/{id}` | Bearer | Updates or deletes (only unused and without categories) |
-| `POST` | `/v1/categories/{id}/archive`, `/unarchive` | Bearer | Archives or restores (a group with its categories) |
-| `POST` | `/v1/categories/{id}/merge` | Bearer | Moves everything to `target_id` and archives the source |
-| `GET` | `/v1/transactions` | Bearer | Filtered, cursor-paginated movements (newest first, max 100) |
-| `POST` | `/v1/transactions` | Bearer | Records an income, expense, refund, transfer or adjustment |
-| `POST` | `/v1/transactions/batch` | Bearer | Records several movements atomically under one `group_id` |
-| `GET`, `PATCH`, `DELETE` | `/v1/transactions/{id}` | Bearer | Reads, updates or deletes (`?delete_group=true`) |
-| `GET` | `/v1/net-worth` | Bearer | Assets, liabilities and net worth in the base currency |
-| `GET` | `/v1/reports/cash-flow?from&to` | Bearer | Income, expenses and net per month |
-| `GET` | `/v1/reports/spending-by-category?from&to` | Bearer | Spending per group and category |
+Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logout needs a
+`Bearer` access token, and users only ever see their own data (other users' resources are
+404).
 
-Balances are never stored: they are sums of the account's movements. Assets are positive and
-credit cards (liabilities) negative. Net worth values foreign balances with the most recent
-rate; reports use each movement's `amount_base` (refunds reduce spending, transfers and
-adjustments are excluded).
+| Area | Endpoints |
+|---|---|
+| Health | `GET /health` |
+| Auth | `POST /v1/auth/login`, `/v1/auth/refresh`, `/v1/auth/logout` · `GET /v1/me` |
+| Users (admin) | `POST /v1/users` |
+| Exchange rates | `GET /v1/exchange-rates?currency&from&to` · `PUT /v1/exchange-rates/{currency}/{date}` (admin) |
+| Accounts | `GET /v1/accounts?include_archived` · `POST /v1/accounts` (optional `opening_balance`) · `GET`/`PATCH`/`DELETE /v1/accounts/{id}` · `POST /v1/accounts/{id}/archive`, `/unarchive` |
+| Categories | `GET /v1/categories?include_archived` (tree) · `POST /v1/categories` · `PATCH`/`DELETE /v1/categories/{id}` · `POST /v1/categories/{id}/archive`, `/unarchive`, `/merge` |
+| Transactions | `GET /v1/transactions` (filters, cursor pagination) · `POST /v1/transactions` · `POST /v1/transactions/batch` · `GET`/`PATCH`/`DELETE /v1/transactions/{id}` (`?delete_group=true`) |
+| Reports | `GET /v1/net-worth` · `GET /v1/reports/cash-flow?from&to` · `GET /v1/reports/spending-by-category?from&to` |
 
-Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
-as integers in minor units (COP and USD use 2 decimals).
+Account responses include `balance`, `balance_base` and, for credit cards, `available_credit`.
+Transaction filters: `from`, `to`, `account_id`, `category_id` (includes child categories),
+`kind`, `q` (description, payee, notes), `min_amount`/`max_amount` (absolute, base currency),
+`group_id`, `cursor` and `limit` (max 100).
 
 Errors always use the same shape: `{"error": {"code": "...", "message": "..."}}`. Validation
 errors (422) also include `details`.
@@ -134,23 +117,23 @@ every token of that session (its "family") is revoked.
 
 ```
 app/
-  core/        config, database, errors, security, clock (shared building blocks)
-  identity/    users and auth: domain.py (model + ports), service.py (use cases),
-               infrastructure.py (SQLAlchemy), api.py (HTTP)
-  currencies/  currency registry, Money, exchange rates and the TRM sync (trm.py)
-  accounts/    bank accounts, cash, wallets, investments (assets) and credit cards (liabilities)
-  categories/  income and expense categories (group → category) and the default tree
-  transactions/ movements and their account entries (the ledger)
-  reports/     computed balances, net worth, cash flow and spending (SQL aggregates)
-  health.py    GET /health
-  main.py      create_app() factory
-  cli.py       admin commands
-migrations/    Alembic
-tests/         pytest
+  core/          config, database, errors, security, clock, HTTP helpers
+  identity/      users and auth
+  currencies/    currency registry, Money, exchange rates and the TRM sync (trm.py)
+  accounts/      bank accounts, cash, wallets, investments (assets) and credit cards
+  categories/    income and expense categories (group → category) and the default tree
+  transactions/  movements and their account entries (the ledger)
+  reports/       computed balances, net worth, cash flow and spending (SQL aggregates)
+  health.py      GET /health
+  main.py        create_app() factory
+  cli.py         admin commands
+migrations/      Alembic
+tests/           pytest
 ```
 
-Modules are named by domain. Business rules live in plain Python services that only
-depend on ports (protocols), so they can be tested without HTTP or a database.
+Each area is a module named by domain: `domain.py` (model and ports), `service.py` (use
+cases), `infrastructure.py` (SQLAlchemy) and `api.py` (HTTP). Business rules live in plain
+Python services that only depend on ports, so they can be tested without HTTP or a database.
 
 ## Checks (same as CI)
 

@@ -25,8 +25,6 @@ def isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep tests independent from the developer's shell configuration."""
     for field_name in Settings.model_fields:
         monkeypatch.delenv(field_name.upper(), raising=False)
-    for legacy_name in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"):
-        monkeypatch.delenv(legacy_name, raising=False)
 
 
 @pytest.fixture(autouse=True)

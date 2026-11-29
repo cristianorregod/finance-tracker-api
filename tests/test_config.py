@@ -86,9 +86,9 @@ def test_invalid_timezone_is_rejected() -> None:
         build_settings(default_timezone="Mars/Olympus_Mons")
 
 
-def test_legacy_turso_variables_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://legacy-production.turso.io")
-    monkeypatch.setenv("TURSO_AUTH_TOKEN", "legacy-token")
+def test_old_database_variables_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TURSO_DATABASE_URL", "libsql://old-database.turso.io")
+    monkeypatch.setenv("TURSO_AUTH_TOKEN", "old-token")
 
     settings = build_settings(app_env="development")
 
