@@ -13,6 +13,8 @@ from app.core.db import SessionDep
 from app.currencies.domain import Currency, Money, get_currency
 from app.funds.infrastructure import SqlAlchemyFundLinkRepository
 from app.funds.service import FundAccountReferences
+from app.goals.infrastructure import SqlAlchemyGoalRepository
+from app.goals.service import GoalAccountReferences
 from app.identity.api import AccountsReader, ClockDep, SessionPrincipal
 from app.reports.api import ReportServiceDep
 from app.reports.domain import AccountBalance
@@ -168,7 +170,10 @@ def get_account_service(session: SessionDep, clock: ClockDep) -> AccountService:
         usage=SqlAlchemyAccountUsage(session),
         opening_balances=build_transaction_service(session, clock),
         clock=clock,
-        references=[FundAccountReferences(SqlAlchemyFundLinkRepository(session))],
+        references=[
+            FundAccountReferences(SqlAlchemyFundLinkRepository(session)),
+            GoalAccountReferences(SqlAlchemyGoalRepository(session)),
+        ],
     )
 
 
