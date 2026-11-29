@@ -23,6 +23,7 @@ from tests.migration_support import (
     LEGACY_TRANSACTIONS,
     build_legacy_database,
     migrate,
+    migrated_movements,
     run_service,
     table_counts,
     write_config,
@@ -88,7 +89,7 @@ def test_one_adjustment_per_account_brings_balances_to_the_real_ones(
     assert result.adjustments == 5
 
 
-def test_adjustments_are_dated_on_the_cutoff_and_named_by_account_age(
+def test_adjustments_are_dated_on_the_cutoff_and_named_by_account_history(
     app: FastAPI, settings: Settings, legacy_path: Path, config_path: Path
 ) -> None:
     migrate(settings, legacy_path, config_path)
@@ -112,7 +113,9 @@ def test_adjustments_are_dated_on_the_cutoff_and_named_by_account_age(
     assert adjustments == {
         name: (
             "adjustment",
-            "Saldo inicial" if name in ("Fondo Viaje", "Cuenta USD") else "Ajuste de conciliación",
+            # Only a new account without migrated records starts with a "Saldo inicial"; the
+            # new "Fondo Viaje" receives savings transfers, so it is reconciled.
+            "Saldo inicial" if name == "Cuenta USD" else "Ajuste de conciliación",
             CUTOFF,
             f"reconcile:{ids[name]}",
             values[2],
@@ -351,3 +354,119 @@ def test_report_inside_the_repository_is_refused(
     assert "write it outside the repository" in capsys.readouterr().err
     assert not report.exists()
     assert set(table_counts(app).values()) == {0}
+
+
+# --- Funds -----------------------------------------------------------------------------------
+
+# A new archived fund that absorbs legacy pocket contributions and the card payments made
+# from them, plus an active fund that starts empty (fictional data).
+FUND_ACCOUNTS = [
+    *BASE_CONFIG["accounts"],
+    {
+        "key": "bolsillos",
+        "name": "Bolsillos (histórico)",
+        "type": "fund",
+        "currency": "COP",
+        "balance": "0",
+        "archive": True,
+    },
+    {"key": "fondo", "name": "Fondo Nuevo", "type": "fund", "currency": "COP", "balance": "0"},
+]
+FUND_OVERRIDES = {
+    **BASE_CONFIG["overrides"],
+    # A card payment without a source account, paid from the pockets.
+    "27": {"kind": "transfer", "from_account": "bolsillos", "note": "Pagado desde un bolsillo"},
+    # Legacy income into the card that was really a refund.
+    "22": {"kind": "refund", "category": "Alimentación > Restaurantes"},
+    # A legacy expense that was a balance correction.
+    "21": {"kind": "adjustment", "note": "Corrección de saldo"},
+}
+FUND_SAVINGS = {
+    "rules": [
+        {"keywords": ["viaje"], "transfer_to": "viaje"},
+        {"keywords": ["regalo"], "transfer_to": "bolsillos"},
+    ],
+}
+
+
+@pytest.fixture
+def fund_config(tmp_path: Path) -> Path:
+    return write_config(
+        tmp_path / "funds.json",
+        accounts=FUND_ACCOUNTS,
+        overrides=FUND_OVERRIDES,
+        savings=FUND_SAVINGS,
+    )
+
+
+def test_pocket_history_flows_through_an_archived_fund_reconciled_to_zero(
+    app: FastAPI, legacy_path: Path, fund_config: Path, clock: FrozenClock
+) -> None:
+    result = run_service(app, legacy_path, fund_config, clock)
+
+    movements = migrated_movements(app)
+    assert movements["8"] == (
+        "transfer",
+        {"Banco Nuevo": -8_000_000, "Bolsillos (histórico)": 8_000_000},
+        None,
+    )
+    assert movements["27"] == (
+        "transfer",
+        {"Bolsillos (histórico)": -900_000, "Tarjeta Demo": 900_000},
+        None,
+    )
+    assert movements["22"] == (
+        "refund",
+        {"Tarjeta Demo": 3_000_000},
+        "Alimentación > Restaurantes",
+    )
+    assert movements["21"] == ("adjustment", {"Efectivo Demo": -1_500_000}, None)
+    reconciled = {item.outcome.spec.key: item for item in result.reconciliations}
+    pockets, fund = reconciled["bolsillos"], reconciled["fondo"]
+    assert (pockets.computed.amount, pockets.adjustment.amount, pockets.final.amount) == (
+        7_100_000,
+        -7_100_000,
+        0,
+    )
+    assert (pockets.description, pockets.archived) == ("Ajuste de conciliación", True)
+    assert (fund.computed.amount, fund.action, fund.archived) == (
+        0,
+        AdjustmentAction.NOT_NEEDED,
+        False,
+    )
+    with app.state.session_factory() as session:
+        types = {
+            row.name: (row.type, row.is_archived) for row in session.scalars(select(AccountModel))
+        }
+    assert types["Bolsillos (histórico)"] == ("fund", True)
+    assert types["Fondo Nuevo"] == ("fund", False)
+
+
+def test_a_fund_migration_rerun_changes_nothing(
+    app: FastAPI, legacy_path: Path, fund_config: Path, clock: FrozenClock
+) -> None:
+    run_service(app, legacy_path, fund_config, clock)
+    first = table_counts(app)
+
+    again = run_service(app, legacy_path, fund_config, clock)
+
+    assert table_counts(app) == first
+    actions = {item.action for item in again.reconciliations}
+    assert actions <= {AdjustmentAction.UNCHANGED, AdjustmentAction.NOT_NEEDED}
+    assert all(item.final == item.real for item in again.reconciliations)
+    assert next(i for i in again.reconciliations if i.outcome.spec.key == "bolsillos").archived
+
+
+def test_report_labels_fund_accounts(
+    app: FastAPI, settings: Settings, legacy_path: Path, fund_config: Path, tmp_path: Path
+) -> None:
+    _, text = _report(settings, legacy_path, fund_config, tmp_path)
+
+    lines = set(text.splitlines())
+    assert (
+        "| Bolsillos (histórico) | fondo | $71.000 | $0 | -$71.000 "
+        "| Ajuste de conciliación (creado) | nueva, creada, archivada |"
+    ) in lines
+    assert "| Fondo Nuevo | fondo | $0 | $0 | $0 | no hace falta | nueva, creada |" in lines
+    # A new empty fund is deliberate, so it is not suggested for archiving.
+    assert "## Cuentas candidatas a archivar" not in text

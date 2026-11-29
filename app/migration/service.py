@@ -39,6 +39,7 @@ from app.migration.rules import (
     LegacyOpening,
     Plan,
     RuleContext,
+    accounts_with_movements,
     classify,
     first_rate_day,
     legacy_openings,
@@ -138,14 +139,12 @@ class Reconciliation:
     final: Money
     action: AdjustmentAction
     archived: bool
+    # "Saldo inicial" or "Ajuste de conciliación" (see `adjustment_description`).
+    description: str
 
     @property
     def adjustment(self) -> Money:
         return self.real - self.computed
-
-    @property
-    def description(self) -> str:
-        return adjustment_description(self.outcome.spec)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,9 +179,13 @@ def opening_ref(legacy_account_id: int) -> str:
     return f"opening:{legacy_account_id}"
 
 
-def adjustment_description(spec: AccountSpec) -> str:
-    """New accounts start with a "Saldo inicial"; legacy ones get a reconciliation."""
-    return OPENING_BALANCE_DESCRIPTION if spec.is_new else RECONCILIATION_DESCRIPTION
+def adjustment_description(spec: AccountSpec, *, has_history: bool) -> str:
+    """A new account without migrated movements starts with a "Saldo inicial". Every other
+    account (legacy, or new but receiving legacy records through rules or overrides) gets a
+    reconciliation of its history."""
+    if spec.is_new and not has_history:
+        return OPENING_BALANCE_DESCRIPTION
+    return RECONCILIATION_DESCRIPTION
 
 
 class _ArchivedAccounts:
@@ -288,7 +291,9 @@ class MigrationService:
         records = tuple(
             self._import(user.id, plan, by_key, tree, existing, archived) for plan in plans
         )
-        reconciliations = self._reconcile(user.id, accounts, config.cutoff_date, archived)
+        reconciliations = self._reconcile(
+            user.id, accounts, config.cutoff_date, archived, accounts_with_movements(plans)
+        )
         net_worth, net_worth_error = None, None
         try:
             net_worth = self._reports.net_worth(user.id)
@@ -494,6 +499,7 @@ class MigrationService:
         accounts: Iterable[AccountOutcome],
         cutoff: date,
         archived: _ArchivedAccounts,
+        with_history: set[str],
     ) -> tuple[Reconciliation, ...]:
         """One adjustment per account on the cutoff date so its balance equals the real one.
 
@@ -509,16 +515,13 @@ class MigrationService:
             current = existing.entries[0].amount if existing is not None else 0
             computed = balances[account.id].balance - Money(current, outcome.spec.currency)
             needed = outcome.spec.real_balance - computed
-            action = self._apply_adjustment(
-                user_id,
-                account.id,
-                existing,
-                needed,
-                cutoff,
-                adjustment_description(outcome.spec),
-                archived,
+            description = adjustment_description(
+                outcome.spec, has_history=outcome.spec.key in with_history
             )
-            actions.append((outcome, computed, action))
+            action = self._apply_adjustment(
+                user_id, account.id, existing, needed, cutoff, description, archived
+            )
+            actions.append((outcome, computed, action, description))
 
         final = self._reports.account_balances(user_id, [o.account for o in outcomes])
         mismatched = [
@@ -535,8 +538,9 @@ class MigrationService:
                 final=final[outcome.account.id].balance,
                 action=action,
                 archived=outcome.account.id in archived.archived,
+                description=description,
             )
-            for outcome, computed, action in actions
+            for outcome, computed, action, description in actions
         )
 
     def _adjustment(self, user_id: int, account_id: int) -> Transaction | None:

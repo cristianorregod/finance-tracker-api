@@ -24,7 +24,7 @@ from app.migration.service import (
 from app.transactions.domain import TransactionKind
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-# Zero-balance accounts without movements in this many days are suggested for archiving.
+# Zero-balance legacy accounts without movements in this many days are suggested for archiving.
 IDLE_DAYS = 90
 
 RULE_LABELS = {
@@ -539,7 +539,10 @@ class _Report:
         for item in self.result.reconciliations:
             spec = item.outcome.spec
             day = last.get(spec.key)
-            if item.real.amount == 0 and not item.archived and (day is None or day < limit):
+            # New accounts are declared on purpose (e.g. a fund that starts empty).
+            if spec.is_new or item.real.amount != 0 or item.archived:
+                continue
+            if day is None or day < limit:
                 idle.append((spec.name, day))
         return idle
 

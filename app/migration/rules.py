@@ -631,6 +631,17 @@ def classify(record: LegacyTransaction, context: RuleContext) -> Plan:
     return _Classifier(record, context).classify()
 
 
+def accounts_with_movements(plans: Iterable[Plan]) -> set[str]:
+    """Keys of the accounts that at least one imported record writes to."""
+    return {
+        key
+        for plan in plans
+        if not plan.excluded
+        for key in (plan.account, plan.from_account, plan.to_account)
+        if key is not None
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class LegacyOpening:
     """The initial balance of a legacy account that is not a credit card (a card's legacy

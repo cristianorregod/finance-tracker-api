@@ -33,6 +33,8 @@ El reporte debe quedar fuera del repositorio: el comando rechaza una ruta dentro
 | Efectivo | `cash` |
 | Inversiones | `investment` |
 
+La base vieja no tiene fondos: una cuenta `fund` (bolsillo de dinero apartado) se declara con `"type": "fund"` en la configuración.
+
 El `initial_balance` viejo de las cuentas que no son tarjetas se migra como un "Saldo inicial" en la fecha de creación de la cuenta (o la de su primer movimiento, si es anterior). En las tarjetas era el cupo y se ignora.
 
 La configuración también declara cuentas nuevas (sin `legacy_id`). Una cuenta con saldo real cero puede marcarse `archive: true` y se archiva al final.
@@ -54,6 +56,15 @@ La configuración también declara cuentas nuevas (sin `legacy_id`). Una cuenta 
 El título pasa a `description` y la descripción vieja a `notes`.
 
 **Ahorros sin destino.** Se aplican, en orden, las reglas por palabras clave de la configuración: cada una convierte el movimiento en una transferencia a una cuenta (`transfer_to`) o en un gasto con una categoría (`category`). Si ninguna aplica, es un gasto en la categoría de respaldo. Todos aparecen en el reporte.
+
+**Bolsillos históricos.** Cuando los aportes viejos a bolsillos (fondos de un banco) se gastaron con tarjeta, ese gasto ya está registrado en la tarjeta: importar el aporte como gasto lo contaría dos veces. Para esos casos:
+
+1. La configuración declara una cuenta nueva de tipo `fund` con saldo real cero y `archive: true` (por ejemplo, "Bolsillos (histórico)").
+2. Las reglas de ahorros convierten esos aportes en transferencias a esa cuenta (`transfer_to`).
+3. Los pagos de tarjeta sin cuenta origen que se hicieron desde los bolsillos se fijan con overrides `transfer` desde esa cuenta (`from_account`).
+4. El ajuste de conciliación de la cuenta absorbe la diferencia (lo que salió del bolsillo por otras vías) y la cuenta se archiva.
+
+Las alcancías físicas y los ahorros sin destino identificable siguen como gasto.
 
 **Pagos de deuda** (gastos sin destino en la categoría vieja "Debt Payments"), por título y en este orden:
 
@@ -102,7 +113,9 @@ Archivo JSON fuera del repositorio, con permisos 600. Ejemplo ficticio:
      "debt": "480000", "credit_limit": "6000000", "statement_day": 20, "payment_due_day": 5},
     {"key": "broker", "legacy_id": 4, "name": "Bróker USD", "currency": "USD", "balance": "0"},
     {"key": "viaje", "name": "Fondo Viaje", "type": "savings", "currency": "COP",
-     "balance": "900000"}
+     "balance": "900000"},
+    {"key": "bolsillos", "name": "Bolsillos (histórico)", "type": "fund", "currency": "COP",
+     "balance": "0", "archive": true}
   ],
   "category_map": {"Insurance": "Salud"},
   "category_rules": [{"keywords": ["nomina", "quincena"], "category": "Ingresos > Salario"}],
@@ -110,6 +123,7 @@ Archivo JSON fuera del repositorio, con permisos 600. Ejemplo ficticio:
   "savings": {
     "rules": [
       {"keywords": ["viaje"], "transfer_to": "viaje"},
+      {"keywords": ["bolsillo"], "transfer_to": "bolsillos"},
       {"keywords": ["regalo"], "category": "Regalos y donaciones"}
     ],
     "fallback_category": "Otros gastos"
@@ -119,7 +133,8 @@ Archivo JSON fuera del repositorio, con permisos 600. Ejemplo ficticio:
   },
   "overrides": {
     "1234": {"kind": "expense", "category": "Educación > Cursos", "note": "No era ahorro"},
-    "1300": {"kind": "skip", "note": "Duplicado"}
+    "1300": {"kind": "skip", "note": "Duplicado"},
+    "1410": {"kind": "transfer", "from_account": "bolsillos", "note": "Pago de tarjeta sin origen"}
   }
 }
 ```
@@ -139,7 +154,7 @@ Archivo JSON fuera del repositorio, con permisos 600. Ejemplo ficticio:
 
 ## 5. Conciliación
 
-Al final, cada cuenta recibe un `adjustment` en la fecha de corte por la diferencia entre el saldo real y el calculado: "Ajuste de conciliación" en las cuentas viejas y "Saldo inicial" en las nuevas. El saldo real de una tarjeta es −deuda. Si la diferencia es cero, no hay ajuste. Después se verifica que cada saldo calculado sea igual al real y que el patrimonio se pueda calcular.
+Al final, cada cuenta recibe un `adjustment` en la fecha de corte por la diferencia entre el saldo real y el calculado: "Saldo inicial" en las cuentas nuevas sin movimientos migrados y "Ajuste de conciliación" en las demás (las viejas y las nuevas que reciben registros por reglas u overrides, como un bolsillo histórico). El saldo real de una tarjeta es −deuda. Si la diferencia es cero, no hay ajuste. Después se verifica que cada saldo calculado sea igual al real y que el patrimonio se pueda calcular.
 
 ## 6. Anomalías
 
@@ -165,7 +180,7 @@ Markdown, con encabezados en español, escrito en la ruta de `--report` con perm
 - Patrimonio resultante.
 - Decisiones de ahorros sin destino y clasificación de cada pago de deuda (resumen y detalle).
 - Recategorizaciones por título, conversiones de moneda con la TRM usada y overrides aplicados.
-- Categorías sin mapeo, montos no enteros, anomalías y cuentas candidatas a archivar (saldo cero y sin movimientos en 90 días).
+- Categorías sin mapeo, montos no enteros, anomalías y cuentas candidatas a archivar (cuentas viejas con saldo cero y sin movimientos en 90 días; las cuentas nuevas de la configuración no se sugieren).
 
 ## 8. Corte
 
