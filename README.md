@@ -99,7 +99,7 @@ revalues the movements that use it; `recalculate-base` does it on demand.
 | `POST` | `/v1/users` | Bearer, admin | Creates a user |
 | `GET` | `/v1/exchange-rates?currency&from&to` | Bearer | Exchange rates (COP per unit), newest first |
 | `PUT` | `/v1/exchange-rates/{currency}/{date}` | Bearer, admin | Sets a manual rate for a day |
-| `GET` | `/v1/accounts?include_archived` | Bearer | The caller's accounts |
+| `GET` | `/v1/accounts?include_archived` | Bearer | The caller's accounts with computed balances |
 | `POST` | `/v1/accounts` | Bearer | Creates an account (optional `opening_balance`) |
 | `GET`, `PATCH`, `DELETE` | `/v1/accounts/{id}` | Bearer | Reads, updates or deletes (only without movements) |
 | `POST` | `/v1/accounts/{id}/archive`, `/unarchive` | Bearer | Archives or restores an account |
@@ -112,6 +112,14 @@ revalues the movements that use it; `recalculate-base` does it on demand.
 | `POST` | `/v1/transactions` | Bearer | Records an income, expense, refund, transfer or adjustment |
 | `POST` | `/v1/transactions/batch` | Bearer | Records several movements atomically under one `group_id` |
 | `GET`, `PATCH`, `DELETE` | `/v1/transactions/{id}` | Bearer | Reads, updates or deletes (`?delete_group=true`) |
+| `GET` | `/v1/net-worth` | Bearer | Assets, liabilities and net worth in the base currency |
+| `GET` | `/v1/reports/cash-flow?from&to` | Bearer | Income, expenses and net per month |
+| `GET` | `/v1/reports/spending-by-category?from&to` | Bearer | Spending per group and category |
+
+Balances are never stored: they are sums of the account's movements. Assets are positive and
+credit cards (liabilities) negative. Net worth values foreign balances with the most recent
+rate; reports use each movement's `amount_base` (refunds reduce spending, transfers and
+adjustments are excluded).
 
 Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
 as integers in minor units (COP and USD use 2 decimals).
@@ -133,6 +141,7 @@ app/
   accounts/    bank accounts, cash, wallets, investments (assets) and credit cards (liabilities)
   categories/  income and expense categories (group → category) and the default tree
   transactions/ movements and their account entries (the ledger)
+  reports/     computed balances, net worth, cash flow and spending (SQL aggregates)
   health.py    GET /health
   main.py      create_app() factory
   cli.py       admin commands

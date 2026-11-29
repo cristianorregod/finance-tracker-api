@@ -55,8 +55,10 @@ def test_create_asset_account(client: TestClient, user_headers: dict[str, str]) 
         "credit_limit": None,
         "statement_day": None,
         "payment_due_day": None,
+        "balance": "0",
+        "balance_base": "0",
+        "available_credit": None,
     }
-    assert "balance" not in body
 
 
 def test_create_credit_card(client: TestClient, user_headers: dict[str, str]) -> None:
@@ -64,6 +66,7 @@ def test_create_credit_card(client: TestClient, user_headers: dict[str, str]) ->
 
     assert body["kind"] == "liability"
     assert body["credit_limit"] == "5000000"
+    assert (body["balance"], body["available_credit"]) == ("0", "5000000")
     assert (body["statement_day"], body["payment_due_day"]) == (25, 10)
 
 

@@ -10,8 +10,11 @@ from app.accounts.infrastructure import SqlAlchemyAccountRepository
 from app.accounts.service import AccountInput, AccountService
 from app.core.api import ResourceId
 from app.core.db import SessionDep
-from app.currencies.domain import Money, get_currency
+from app.currencies.domain import Currency, Money, get_currency
 from app.identity.api import ClockDep, CurrentPrincipal
+from app.reports.api import ReportServiceDep
+from app.reports.domain import AccountBalance
+from app.reports.service import ReportService
 from app.transactions.api import build_transaction_service
 from app.transactions.infrastructure import SqlAlchemyAccountUsage
 
@@ -41,9 +44,17 @@ class AccountResponse(BaseModel):
     credit_limit: str | None
     statement_day: int | None
     payment_due_day: int | None
+    # Computed from the movements, never stored. In the account currency.
+    balance: str
+    # In the user's base currency at the most recent rate; null while there is no rate.
+    balance_base: str | None
+    # Credit cards with a limit only: limit + balance.
+    available_credit: str | None
 
     @classmethod
-    def from_domain(cls, account: Account) -> "AccountResponse":
+    def from_domain(
+        cls, account: Account, balance: AccountBalance, base: Currency
+    ) -> "AccountResponse":
         credit_limit = (
             Money(account.credit_limit, get_currency(account.currency)).to_decimal_string()
             if account.credit_limit is not None
@@ -64,7 +75,28 @@ class AccountResponse(BaseModel):
             credit_limit=credit_limit,
             statement_day=account.statement_day,
             payment_due_day=account.payment_due_day,
+            balance=balance.balance.to_decimal_string(),
+            balance_base=(
+                balance.balance_base.to_decimal_string()
+                if balance.balance_base is not None
+                else None
+            ),
+            available_credit=(
+                balance.available_credit.to_decimal_string()
+                if balance.available_credit is not None
+                else None
+            ),
         )
+
+
+def _present(
+    reports: ReportService, user_id: int, accounts: list[Account]
+) -> list[AccountResponse]:
+    balances = reports.account_balances(user_id, accounts)
+    base = reports.base_currency(user_id)
+    return [
+        AccountResponse.from_domain(account, balances[account.id], base) for account in accounts
+    ]
 
 
 class CreateAccountRequest(BaseModel):
@@ -133,28 +165,38 @@ AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
 
 @router.get("", response_model=list[AccountResponse])
 def list_accounts(
-    principal: CurrentPrincipal, accounts: AccountServiceDep, include_archived: bool = False
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+    reports: ReportServiceDep,
+    include_archived: bool = False,
 ) -> list[AccountResponse]:
     found = accounts.list_accounts(principal.user_id, include_archived=include_archived)
-    return [AccountResponse.from_domain(account) for account in found]
+    return _present(reports, principal.user_id, found)
 
 
 @router.post("", response_model=AccountResponse, status_code=status.HTTP_201_CREATED)
 def create_account(
-    payload: CreateAccountRequest, principal: CurrentPrincipal, accounts: AccountServiceDep
+    payload: CreateAccountRequest,
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+    reports: ReportServiceDep,
 ) -> AccountResponse:
     fields = payload.model_dump(exclude={"opening_balance"})
     account = accounts.create_account(
         principal.user_id, AccountInput(**fields), opening_balance=payload.opening_balance
     )
-    return AccountResponse.from_domain(account)
+    return _present(reports, principal.user_id, [account])[0]
 
 
 @router.get("/{account_id}", response_model=AccountResponse)
 def read_account(
-    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+    account_id: ResourceId,
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+    reports: ReportServiceDep,
 ) -> AccountResponse:
-    return AccountResponse.from_domain(accounts.get_account(principal.user_id, account_id))
+    account = accounts.get_account(principal.user_id, account_id)
+    return _present(reports, principal.user_id, [account])[0]
 
 
 @router.patch("/{account_id}", response_model=AccountResponse)
@@ -163,23 +205,32 @@ def update_account(
     payload: UpdateAccountRequest,
     principal: CurrentPrincipal,
     accounts: AccountServiceDep,
+    reports: ReportServiceDep,
 ) -> AccountResponse:
     account = accounts.update_account(principal.user_id, account_id, payload.changes())
-    return AccountResponse.from_domain(account)
+    return _present(reports, principal.user_id, [account])[0]
 
 
 @router.post("/{account_id}/archive", response_model=AccountResponse)
 def archive_account(
-    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+    account_id: ResourceId,
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+    reports: ReportServiceDep,
 ) -> AccountResponse:
-    return AccountResponse.from_domain(accounts.archive_account(principal.user_id, account_id))
+    account = accounts.archive_account(principal.user_id, account_id)
+    return _present(reports, principal.user_id, [account])[0]
 
 
 @router.post("/{account_id}/unarchive", response_model=AccountResponse)
 def unarchive_account(
-    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+    account_id: ResourceId,
+    principal: CurrentPrincipal,
+    accounts: AccountServiceDep,
+    reports: ReportServiceDep,
 ) -> AccountResponse:
-    return AccountResponse.from_domain(accounts.unarchive_account(principal.user_id, account_id))
+    account = accounts.unarchive_account(principal.user_id, account_id)
+    return _present(reports, principal.user_id, [account])[0]
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

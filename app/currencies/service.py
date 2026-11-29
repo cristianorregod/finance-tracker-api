@@ -79,6 +79,8 @@ class ExchangeRateService:
         """
         if money.currency == target:
             return money
+        if money.amount == 0:
+            return Money(0, target)
         if target != RATE_QUOTE_CURRENCY:
             raise DomainValidationError(
                 f"Only conversions to {RATE_QUOTE_CURRENCY.code} are supported"
