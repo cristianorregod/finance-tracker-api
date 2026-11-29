@@ -18,6 +18,7 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.currencies.api import router as currencies_router
 from app.health import router as health_router
 from app.identity.api import router as identity_router
+from app.quick_entries.api import router as quick_entries_router
 from app.reports.api import router as reports_router
 from app.transactions.api import router as transactions_router
 
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
     app.include_router(categories_router)
     app.include_router(transactions_router)
     app.include_router(reports_router)
+    app.include_router(quick_entries_router)
     return app
 
 

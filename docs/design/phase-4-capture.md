@@ -94,19 +94,20 @@ Determinístico (sin IA) y en el servidor, que es la **fuente de verdad**. Las t
 1. **Normalización:** minúsculas y sin tildes.
 2. **Monto:** el primer número del texto, con los formatos de la app: `45k`, `12 mil`, `2,5 millones`, `1.250.000`, `12,99`, `$ 80.000`. Puntos en grupos de tres son miles; si no, la coma o el punto es el decimal. COP se redondea a pesos y USD a centavos. En la forma estructurada también se acepta `45,000.00` (iPhone en inglés) y se ignoran `COP`/`USD`.
 3. **Cuenta** (de las activas), en orden:
-   1. alias del usuario (texto completo o palabra; el más largo gana);
-   2. alias genéricos de la app (`visa`, `master`/`mc`, `efectivo`/`cash`, `nomina`, `ahorro(s)`);
-   3. nombre exacto o una palabra del nombre (mínimo 3 letras, sin palabras genéricas como "tarjeta" o "banco");
-   4. **por defecto**: la cuenta del último movimiento del mismo tipo; si no hay, la primera cuenta activa. Un ingreso nunca cae por defecto en una tarjeta.
+   1. un alias del usuario, de una o varias palabras (el más largo gana);
+   2. el nombre completo de la cuenta ("tarjeta visa", "banco a");
+   3. alias genéricos de la app (`visa`, `master`/`mc`, `efectivo`/`cash`, `nomina`, `ahorro(s)`);
+   4. una palabra del nombre (mínimo 3 letras, sin palabras genéricas como "tarjeta" o "banco");
+   5. **por defecto**: la cuenta del último movimiento del mismo tipo; si no hay, la primera cuenta activa. Un ingreso nunca cae por defecto en una tarjeta.
 
-   Una coincidencia ambigua (dos cuentas) no cuenta. En la forma estructurada se busca con `card`.
+   Una coincidencia ambigua (dos cuentas) no cuenta. Las palabras que nombran la cuenta se quitan antes de buscar el monto y la categoría. En la forma estructurada se busca con `card`.
 4. **Categoría**, en orden:
    1. tabla de palabras clave (`almuerzo` → Restaurantes, `uber` → Taxi y transporte público, `salario|sueldo|nomina` → Salario, …);
    2. el nombre de una categoría del usuario escrito en el texto ("30k vehículo");
    3. **historial**: la categoría más usada en los últimos 500 movimientos con la misma descripción o comercio (empate: la más reciente);
    4. **respaldo**: "Otros gastos".
 5. **Tipo:** ingreso si la categoría es de ingreso (por ejemplo, "salario" o "nómina" cuando no es el nombre de una cuenta); si no, gasto. La forma estructurada siempre es gasto.
-6. **Descripción:** las palabras que quedan sin el monto ni la cuenta, con mayúscula inicial; si no queda ninguna, el nombre de la categoría. En la forma estructurada, el comercio (también va a `payee`).
+6. **Descripción:** las palabras que quedan sin el monto ni la cuenta, sin palabras de relleno en los extremos ("almuerzo con la tarjeta" → "Almuerzo") y con mayúscula inicial; si no queda ninguna, el nombre de la categoría. En la forma estructurada, el comercio (también va a `payee`).
 7. **Confianza baja:** cuenta por defecto o categoría de respaldo. Coincidencias por historial o nombre se consideran seguras.
 
 La app conserva su parser local para llenar el formulario al instante, sin red. `preview` queda disponible para que la app lo use más adelante.

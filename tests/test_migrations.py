@@ -49,6 +49,7 @@ def test_migrations_match_models_and_downgrade_cleanly(tmp_path: Path) -> None:
                 "transactions",
                 "transaction_entries",
                 "api_keys",
+                "idempotency_keys",
             }
 
         command.downgrade(config, "base")

@@ -114,6 +114,7 @@ Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logo
 | Categories | `GET /v1/categories?include_archived` (tree) · `POST /v1/categories` · `PATCH`/`DELETE /v1/categories/{id}` · `POST /v1/categories/{id}/archive`, `/unarchive`, `/merge` |
 | Transactions | `GET /v1/transactions` (filters, cursor pagination) · `POST /v1/transactions` · `POST /v1/transactions/batch` · `GET`/`PATCH`/`DELETE /v1/transactions/{id}` (`?delete_group=true`) |
 | Reports | `GET /v1/net-worth` · `GET /v1/reports/cash-flow?from&to` · `GET /v1/reports/spending-by-category?from&to` |
+| Quick entries | `POST /v1/quick-entries` (`Idempotency-Key` optional) · `POST /v1/quick-entries/preview` |
 
 Account responses include `balance`, `balance_base` and, for credit cards, `available_credit`.
 Accounts also take `aliases` (e.g. `visa`, `bdb`, `1234`), stored as lowercase words without
@@ -121,6 +122,13 @@ accents and unique among the user's accounts; quick entries use them to find the
 Transaction filters: `from`, `to`, `account_id`, `category_id` (includes child categories),
 `kind`, `q` (description, payee, notes), `min_amount`/`max_amount` (absolute, base currency),
 `group_id`, `cursor` and `limit` (max 100).
+
+**Quick entries** record a movement from one line (`{"text": "45k almuerzo visa"}`) or from an
+Apple Pay purchase (`{"amount", "merchant", "card"}`) with a deterministic parser: the amount,
+the account (aliases, then names, then the most recently used one) and the category
+(keywords, then history, then "Otros gastos"). The response includes the created transaction
+and `confirmation`, a short Spanish sentence for Siri. A repeated `Idempotency-Key` (kept 24 h
+per user) returns the first response without creating another movement.
 
 Errors always use the same shape: `{"error": {"code": "...", "message": "..."}}`. Validation
 errors (422) also include `details`.
