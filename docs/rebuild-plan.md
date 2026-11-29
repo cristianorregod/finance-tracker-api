@@ -11,7 +11,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 | 0 | Estabilizar el sistema actual | Código listo (sin desplegar) |
 | 1 | Base del nuevo backend | Completa |
 | 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
-| 3 | Migración de datos y corte | En curso ([diseño](design/phase-3-migration.md)) |
+| 3 | Migración de datos y corte | Migración lista y aprobada ([diseño](design/phase-3-migration.md)); el corte se hace al final de la reconstrucción |
 | 4 | Captura desde iPhone (API keys) | Pendiente |
 | 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
 | 6 | Análisis con IA y MCP | Pendiente |
@@ -119,6 +119,8 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 **Notas técnicas:** la base vieja es de un solo usuario (sin `user_id`) y guarda montos como float, que se redondean a unidades menores. `INCOME` suma a `to_account`; los demás tipos restan de `from_account` y, si hay `to_account`, son en realidad transferencias. El ETL usa `TransactionService` con `source=migration` y `source_ref` = id viejo; los hashes bcrypt de contraseña se copian tal cual.
 
 **Insumos que debe aportar el usuario:** saldo real de cada cuenta; deuda y cupo actual de cada tarjeta; ubicación física de cada ahorro; decisión sobre los registros anómalos.
+
+**Resultado (2026-11-29):** el ETL `migrate-legacy` se validó contra una copia local de la base vieja: importa todos los registros salvo uno que ya absorbe la conciliación, deja cada cuenta igual a su saldo real con un ajuste por cuenta y es idempotente. El dueño revisó y aprobó el reporte de simulación. Las decisiones personales (saldos, reglas por título, overrides) viven en un archivo de configuración fuera del repositorio. Para el corte hacen falta un respaldo nuevo de la base vieja y los saldos reales de ese día.
 
 ### Fase 4 · Captura desde iPhone
 
