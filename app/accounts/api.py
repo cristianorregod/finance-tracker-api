@@ -16,6 +16,8 @@ from app.funds.service import FundAccountReferences
 from app.goals.infrastructure import SqlAlchemyGoalRepository
 from app.goals.service import GoalAccountReferences
 from app.identity.api import AccountsReader, ClockDep, SessionPrincipal
+from app.loans.infrastructure import SqlAlchemyLoanRepository
+from app.loans.service import LoanAccountReferences
 from app.reports.api import ReportServiceDep
 from app.reports.domain import AccountBalance
 from app.reports.service import ReportService
@@ -173,6 +175,7 @@ def get_account_service(session: SessionDep, clock: ClockDep) -> AccountService:
         references=[
             FundAccountReferences(SqlAlchemyFundLinkRepository(session)),
             GoalAccountReferences(SqlAlchemyGoalRepository(session)),
+            LoanAccountReferences(SqlAlchemyLoanRepository(session)),
         ],
     )
 

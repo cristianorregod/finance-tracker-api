@@ -15,6 +15,8 @@ from app.core.db import SessionDep
 from app.funds.infrastructure import SqlAlchemyFundLinkRepository
 from app.funds.service import FundCategoryReferences
 from app.identity.api import ClockDep, CurrentPrincipal, SessionPrincipal
+from app.loans.infrastructure import SqlAlchemyLoanRepository
+from app.loans.service import LoanCategoryReferences
 from app.transactions.infrastructure import SqlAlchemyCategoryUsage
 
 router = APIRouter(prefix="/v1/categories", tags=["categories"])
@@ -114,6 +116,7 @@ def get_category_service(session: SessionDep, clock: ClockDep) -> CategoryServic
             FundCategoryReferences(
                 links=SqlAlchemyFundLinkRepository(session), categories=categories, clock=clock
             ),
+            LoanCategoryReferences(loans=SqlAlchemyLoanRepository(session), clock=clock),
         ],
     )
 
