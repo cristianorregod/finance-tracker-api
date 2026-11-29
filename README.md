@@ -31,7 +31,7 @@ current directory. Empty values count as unset. See [`.env.example`](.env.exampl
 | `ACCESS_TOKEN_TTL_MINUTES` | `15` | JWT access token lifetime |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token lifetime |
 | `API_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per API key, counted per process |
-| `CORS_ORIGINS` | `http://localhost:5173` in development, none otherwise | Comma-separated |
+| `CORS_ORIGINS` | `http://localhost:5173` in development, none otherwise | Comma-separated; `*` allows any origin (auth uses Bearer headers, never cookies) |
 | `DEFAULT_TIMEZONE` | `America/Bogota` | IANA name; new users get it unless one is given |
 | `SQL_ECHO` | `false` | Logs SQL **with parameters**: local debugging only |
 | `LOG_LEVEL` | `INFO` | |

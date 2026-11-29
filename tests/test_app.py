@@ -48,3 +48,23 @@ def test_cors_allows_configured_origins_without_credentials(tmp_path: Path) -> N
     assert allowed.headers["access-control-allow-origin"] == "https://app.example.com"
     assert "access-control-allow-credentials" not in allowed.headers
     assert "access-control-allow-origin" not in other.headers
+
+
+def test_cors_wildcard_allows_any_origin_without_credentials(tmp_path: Path) -> None:
+    settings = build_settings(database_url=f"sqlite:///{tmp_path / 'cors.db'}", cors_origins="*")
+
+    with TestClient(create_app(settings)) as client:
+        simple = client.get("/health", headers={"Origin": "https://any.example.org"})
+        preflight = client.options(
+            "/v1/transactions",
+            headers={
+                "Origin": "https://any.example.org",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+
+    assert simple.headers["access-control-allow-origin"] == "*"
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "*"
+    assert "access-control-allow-credentials" not in preflight.headers
