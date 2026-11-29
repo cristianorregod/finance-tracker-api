@@ -1,7 +1,7 @@
 """Category use cases. Every operation is scoped to the calling user."""
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -14,6 +14,7 @@ from app.categories.domain import (
     Category,
     CategoryKind,
     CategoryNode,
+    CategoryReferences,
     CategoryRepository,
     CategoryUsage,
     CategoryValues,
@@ -114,11 +115,18 @@ def create_default_tree(categories: CategoryRepository, user_id: int, now: datet
 
 class CategoryService:
     def __init__(
-        self, *, categories: CategoryRepository, usage: CategoryUsage, clock: Clock
+        self,
+        *,
+        categories: CategoryRepository,
+        usage: CategoryUsage,
+        clock: Clock,
+        references: Sequence[CategoryReferences] = (),
     ) -> None:
         self._categories = categories
         self._usage = usage
         self._clock = clock
+        # Planning records that point at categories: they block deletes and follow merges.
+        self._references = references
 
     def list_tree(self, user_id: int, *, include_archived: bool = False) -> list[CategoryNode]:
         """Groups with their categories. Hiding an archived group also hides its categories."""
@@ -211,11 +219,18 @@ class CategoryService:
             raise ConflictError(
                 "A category used by movements cannot be deleted; archive or merge it instead"
             )
+        for references in self._references:
+            use = references.describe_use(category.id)
+            if use is not None:
+                raise ConflictError(
+                    f"A category used by {use} cannot be deleted; archive or merge it instead"
+                )
         self._categories.delete(category.id)
 
     def merge_category(self, user_id: int, source_id: int, target_id: int) -> Category:
         """Move the movements (and, for a group, the categories) of ``source_id`` to
-        ``target_id`` and archive the source. Returns the target."""
+        ``target_id``, together with the planning records that point at it, and archive the
+        source. Returns the target."""
         source = self.get_category(user_id, source_id)
         target = self._categories.get(user_id, target_id)
         if target is None:
@@ -248,6 +263,8 @@ class CategoryService:
             self._categories.move_children(source.id, target.id, now=now)
 
         self._usage.reassign_movements(source.id, target.id)
+        for references in self._references:
+            references.reassign(user_id, source.id, target.id)
         self._categories.set_archived([source.id], archived=True, now=now)
         return target
 

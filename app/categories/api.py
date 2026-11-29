@@ -5,6 +5,8 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, Field, model_validator
 
+from app.budgets.infrastructure import SqlAlchemyBudgetPeriodRepository
+from app.budgets.service import BudgetCategoryReferences
 from app.categories.domain import Category, CategoryKind, CategoryNode
 from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.categories.service import CategoryInput, CategoryService
@@ -96,10 +98,18 @@ class MergeCategoryRequest(BaseModel):
 
 
 def get_category_service(session: SessionDep, clock: ClockDep) -> CategoryService:
+    categories = SqlAlchemyCategoryRepository(session)
     return CategoryService(
-        categories=SqlAlchemyCategoryRepository(session),
+        categories=categories,
         usage=SqlAlchemyCategoryUsage(session, clock),
         clock=clock,
+        references=[
+            BudgetCategoryReferences(
+                periods=SqlAlchemyBudgetPeriodRepository(session),
+                categories=categories,
+                clock=clock,
+            ),
+        ],
     )
 
 

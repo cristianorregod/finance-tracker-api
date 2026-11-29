@@ -111,3 +111,16 @@ class CategoryUsage(Protocol):
     def reassign_movements(self, source_id: int, target_id: int) -> int:
         """Point every transaction of ``source_id`` to ``target_id``. Returns how many moved."""
         ...
+
+
+class CategoryReferences(Protocol):
+    """Something outside the ledger that points at categories (budget lines, fund links, ...)."""
+
+    def describe_use(self, category_id: int) -> str | None:
+        """What uses the category (e.g. "a budget line"), or None when nothing does."""
+        ...
+
+    def reassign(self, user_id: int, source_id: int, target_id: int) -> None:
+        """Point the references of ``source_id`` to ``target_id`` while merging categories.
+        Raises ConflictError when they cannot move."""
+        ...

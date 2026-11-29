@@ -4,7 +4,7 @@ Every component that needs the current time receives a ``Clock`` instead of call
 ``datetime.now()`` directly, so tests can freeze and advance time deterministically.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -25,6 +25,11 @@ class SystemClock:
 def get_clock(request: Request) -> Clock:
     """FastAPI dependency returning the clock configured on the application."""
     return request.app.state.clock
+
+
+def local_today(clock: Clock, timezone: str) -> date:
+    """Today's date in ``timezone`` (a user's IANA zone, e.g. ``America/Bogota``)."""
+    return clock.now().astimezone(ZoneInfo(timezone)).date()
 
 
 def is_valid_timezone(name: str) -> bool:

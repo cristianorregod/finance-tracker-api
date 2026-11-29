@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.accounts.api import router as accounts_router
+from app.budgets.api import router as budgets_router
 from app.categories.api import router as categories_router
 from app.core.clock import Clock, SystemClock
 from app.core.config import Settings, get_settings
@@ -69,6 +70,7 @@ def create_app(settings: Settings | None = None, *, clock: Clock | None = None) 
     app.include_router(transactions_router)
     app.include_router(reports_router)
     app.include_router(quick_entries_router)
+    app.include_router(budgets_router)
     return app
 
 
