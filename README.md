@@ -64,6 +64,14 @@ uv run python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--t
 echo "$PASSWORD" | uv run python -m app.cli create-user --email E --name N --password-stdin
 ```
 
+New users start with a default category tree (Spanish names, editable). For users created
+before it existed, create it with the idempotent command below (users that already have
+categories are skipped):
+
+```bash
+uv run python -m app.cli categories seed-defaults
+```
+
 ## Exchange rates
 
 Rates are public data shared by every user, quoted in COP per unit of the foreign currency.
@@ -90,6 +98,11 @@ uv run python -m app.cli fx sync-trm --from 2026-01-01 --to 2026-01-31
 | `POST` | `/v1/accounts` | Bearer | Creates an account |
 | `GET`, `PATCH`, `DELETE` | `/v1/accounts/{id}` | Bearer | Reads, updates or deletes (only without movements) |
 | `POST` | `/v1/accounts/{id}/archive`, `/unarchive` | Bearer | Archives or restores an account |
+| `GET` | `/v1/categories?include_archived` | Bearer | The caller's category tree (groups and categories) |
+| `POST` | `/v1/categories` | Bearer | Creates a group (with `kind`) or a category (with `parent_id`) |
+| `PATCH`, `DELETE` | `/v1/categories/{id}` | Bearer | Updates or deletes (only unused and without categories) |
+| `POST` | `/v1/categories/{id}/archive`, `/unarchive` | Bearer | Archives or restores (a group with its categories) |
+| `POST` | `/v1/categories/{id}/merge` | Bearer | Moves everything to `target_id` and archives the source |
 
 Amounts are exact decimal strings (`"45000"`, `"12.50"`), never JSON numbers. They are stored
 as integers in minor units (COP and USD use 2 decimals).
@@ -109,6 +122,7 @@ app/
                infrastructure.py (SQLAlchemy), api.py (HTTP)
   currencies/  currency registry, Money, exchange rates and the TRM sync (trm.py)
   accounts/    bank accounts, cash, wallets, investments (assets) and credit cards (liabilities)
+  categories/  income and expense categories (group → category) and the default tree
   health.py    GET /health
   main.py      create_app() factory
   cli.py       admin commands

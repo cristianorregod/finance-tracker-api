@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 
+from app.categories.infrastructure import SqlAlchemyCategoryRepository
+from app.categories.service import DefaultCategoriesProvisioner
 from app.core import security
 from app.core.config import Settings
 from app.core.db import Base
@@ -79,6 +81,9 @@ def create_user(app: FastAPI, settings: Settings, clock: FrozenClock) -> Callabl
                 users=SqlAlchemyUserRepository(session),
                 clock=clock,
                 default_timezone=settings.default_timezone,
+                provisioner=DefaultCategoriesProvisioner(
+                    categories=SqlAlchemyCategoryRepository(session), clock=clock
+                ),
             )
             user = service.create_user(
                 email=email, name=name, password=password, role=role, timezone=timezone

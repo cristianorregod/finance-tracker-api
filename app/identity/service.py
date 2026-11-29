@@ -23,6 +23,7 @@ from app.identity.domain import (
     TokenPair,
     UnitOfWork,
     User,
+    UserProvisioner,
     UserRepository,
 )
 
@@ -130,10 +131,18 @@ class AuthService:
 
 
 class UserService:
-    def __init__(self, *, users: UserRepository, clock: Clock, default_timezone: str) -> None:
+    def __init__(
+        self,
+        *,
+        users: UserRepository,
+        clock: Clock,
+        default_timezone: str,
+        provisioner: UserProvisioner,
+    ) -> None:
         self._users = users
         self._clock = clock
         self._default_timezone = default_timezone
+        self._provisioner = provisioner
 
     def get_user(self, user_id: int) -> User | None:
         return self._users.get_by_id(user_id)
@@ -168,7 +177,7 @@ class UserService:
         if self._users.get_by_email(email) is not None:
             raise ConflictError("A user with this email already exists")
 
-        return self._users.add(
+        user = self._users.add(
             email=email,
             name=name,
             password_hash=hash_password(password),
@@ -177,3 +186,5 @@ class UserService:
             base_currency=DEFAULT_BASE_CURRENCY.code,
             now=self._clock.now(),
         )
+        self._provisioner.provision(user.id)
+        return user

@@ -8,6 +8,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.categories.infrastructure import SqlAlchemyCategoryRepository
+from app.categories.service import DefaultCategoriesProvisioner
 from app.core.clock import Clock, get_clock
 from app.core.config import Settings, get_request_settings
 from app.core.db import SessionDep
@@ -114,6 +116,9 @@ def get_user_service(session: SessionDep, settings: SettingsDep, clock: ClockDep
         users=SqlAlchemyUserRepository(session),
         clock=clock,
         default_timezone=settings.default_timezone,
+        provisioner=DefaultCategoriesProvisioner(
+            categories=SqlAlchemyCategoryRepository(session), clock=clock
+        ),
     )
 
 

@@ -72,6 +72,8 @@ class RefreshToken:
 class UserRepository(Protocol):
     def get_by_id(self, user_id: int) -> User | None: ...
 
+    def list_ids(self) -> list[int]: ...
+
     def get_by_email(self, email: str) -> User | None: ...
 
     def add(
@@ -86,6 +88,13 @@ class UserRepository(Protocol):
         now: datetime,
     ) -> User:
         """Persist a new user. Raises ConflictError if the email is already taken."""
+        ...
+
+
+class UserProvisioner(Protocol):
+    def provision(self, user_id: int) -> None:
+        """Create what every new user starts with (e.g. default categories), in the same unit
+        of work as the user."""
         ...
 
 

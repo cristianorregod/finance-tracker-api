@@ -83,6 +83,9 @@ class SqlAlchemyUserRepository:
         row = self._session.get(UserModel, user_id)
         return _to_user(row) if row is not None else None
 
+    def list_ids(self) -> list[int]:
+        return list(self._session.scalars(select(UserModel.id).order_by(UserModel.id)))
+
     def get_by_email(self, email: str) -> User | None:
         row = self._session.scalar(select(UserModel).where(UserModel.email == email))
         return _to_user(row) if row is not None else None

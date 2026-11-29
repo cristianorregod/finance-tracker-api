@@ -4,6 +4,7 @@ Usage::
 
     python -m app.cli create-user --email E --name N [--role ADMIN|USER] [--timezone TZ]
     python -m app.cli fx sync-trm --from YYYY-MM-DD --to YYYY-MM-DD
+    python -m app.cli categories seed-defaults
 
 The password is prompted (with confirmation) via getpass, or read from standard input with
 ``--password-stdin`` for non-interactive use.
@@ -19,6 +20,8 @@ from datetime import date
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.categories.infrastructure import SqlAlchemyCategoryRepository
+from app.categories.service import CategoryService, DefaultCategoriesProvisioner
 from app.core.clock import SystemClock
 from app.core.config import Settings, get_settings
 from app.core.db import create_db_engine, create_session_factory
@@ -70,6 +73,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sync_trm.add_argument("--from", dest="start", type=_iso_date, required=True)
     sync_trm.add_argument("--to", dest="end", type=_iso_date, required=True)
+
+    categories = commands.add_parser("categories", help="Category commands.")
+    category_commands = categories.add_subparsers(dest="categories_command", required=True)
+    category_commands.add_parser(
+        "seed-defaults",
+        help="Create the default category tree for every user that has no categories yet.",
+    )
     return parser
 
 
@@ -102,10 +112,14 @@ def _read_password(from_stdin: bool) -> str:
 def _create_user(args: argparse.Namespace, settings: Settings) -> str:
     password = _read_password(args.password_stdin)
     with _session(settings) as session:
+        clock = SystemClock()
         service = UserService(
             users=SqlAlchemyUserRepository(session),
-            clock=SystemClock(),
+            clock=clock,
             default_timezone=settings.default_timezone,
+            provisioner=DefaultCategoriesProvisioner(
+                categories=SqlAlchemyCategoryRepository(session), clock=clock
+            ),
         )
         user = service.create_user(
             email=args.email,
@@ -133,6 +147,16 @@ def _sync_trm(args: argparse.Namespace, settings: Settings, source: TrmSource) -
     )
 
 
+def _seed_default_categories(settings: Settings) -> str:
+    with _session(settings) as session:
+        service = CategoryService(
+            categories=SqlAlchemyCategoryRepository(session), clock=SystemClock()
+        )
+        user_ids = SqlAlchemyUserRepository(session).list_ids()
+        seeded = sum(1 for user_id in user_ids if service.create_default_tree(user_id) > 0)
+    return f"Created the default categories for {seeded} of {len(user_ids)} users"
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -145,6 +169,8 @@ def main(
             print(_create_user(args, settings or get_settings()))
         elif args.command == "fx" and args.fx_command == "sync-trm":
             print(_sync_trm(args, settings or get_settings(), trm_source or DatosGovTrmSource()))
+        elif args.command == "categories" and args.categories_command == "seed-defaults":
+            print(_seed_default_categories(settings or get_settings()))
     except (CommandError, DomainError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

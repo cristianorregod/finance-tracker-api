@@ -40,6 +40,7 @@ def test_migrations_match_models_and_downgrade_cleanly(tmp_path: Path) -> None:
                 "refresh_tokens",
                 "exchange_rates",
                 "accounts",
+                "categories",
             }
 
         command.downgrade(config, "base")
