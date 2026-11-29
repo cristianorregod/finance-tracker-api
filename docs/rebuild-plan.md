@@ -11,7 +11,7 @@ Orden: **proteger → base → núcleo → migrar → capturar → planificar �
 | 0 | Estabilizar el sistema actual | Código listo (sin desplegar) |
 | 1 | Base del nuevo backend | Completa |
 | 2 | Núcleo contable + nuevo frontend | Completa: backend y frontend reescritos ([diseño](design/phase-2-ledger.md)), sin desplegar |
-| 3 | Migración de datos y corte | Pendiente |
+| 3 | Migración de datos y corte | En curso ([diseño](design/phase-3-migration.md)) |
 | 4 | Captura desde iPhone (API keys) | Pendiente |
 | 5 | Planificación (budgets, metas, deudas, recurrentes) | Pendiente |
 | 6 | Análisis con IA y MCP | Pendiente |
