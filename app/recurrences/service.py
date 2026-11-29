@@ -16,20 +16,26 @@ from app.core.clock import Clock, local_today
 from app.core.errors import ConflictError, DomainValidationError, NotFoundError
 from app.currencies.domain import Currency, Money, get_currency
 from app.identity.domain import User
-from app.loans.domain import Loan
+from app.loans.domain import Loan, installment_number, installments_due
 from app.recurrences.domain import (
     DAYS_OF_MONTH_COUNT,
+    MATCH_WINDOW_DAYS,
     MAX_NAME_LENGTH,
     Frequency,
+    MatchCandidate,
+    MatchCandidateReader,
     Occurrence,
     OccurrenceRepository,
     OccurrenceStatus,
+    PendingOccurrence,
     Recurrence,
     RecurrenceKind,
     RecurrenceRepository,
     RecurrenceValues,
     Schedule,
+    find_matches,
 )
+from app.reports.domain import CardStatement
 from app.transactions.domain import (
     MAX_DESCRIPTION_LENGTH,
     MAX_PAYEE_LENGTH,
@@ -43,6 +49,8 @@ RECURRENCE_NOT_FOUND_MESSAGE = "Recurrence not found"
 OCCURRENCE_NOT_FOUND_MESSAGE = "This recurrence has no occurrence on that date"
 # How far ahead the next occurrence of a template is looked for (a yearly one included).
 NEXT_OCCURRENCE_HORIZON = timedelta(days=370)
+# Pending occurrences are listed from this many days ago (older ones are dropped).
+UPCOMING_LOOKBACK = timedelta(days=60)
 
 
 class AccountReader(Protocol):
@@ -59,6 +67,12 @@ class LoanReader(Protocol):
 
 class UserReader(Protocol):
     def get_by_id(self, user_id: int) -> User | None: ...
+
+
+class CardStatementReader(Protocol):
+    def card_statements(self, user_id: int) -> tuple[date, list[CardStatement]]:
+        """Today and the estimated statement of every active credit card."""
+        ...
 
 
 class TransactionWriter(Protocol):
@@ -120,6 +134,35 @@ class RecurrenceView:
 class ConfirmedOccurrence:
     occurrence: Occurrence
     transaction: Transaction
+
+
+@dataclass(frozen=True, slots=True)
+class UpcomingOccurrence:
+    """A pending occurrence; overdue when its date passed."""
+
+    recurrence: Recurrence
+    due_on: date
+    currency: Currency
+    # A recorded transaction that looks like this occurrence ("Parece registrado").
+    match: MatchCandidate | None
+    # The loan of an installment.
+    loan: Loan | None
+
+    @property
+    def installment_number(self) -> int | None:
+        if self.loan is None:
+            return None
+        return installment_number(self.loan.first_due_on, self.due_on)
+
+
+@dataclass(frozen=True, slots=True)
+class UpcomingReport:
+    today: date
+    start: date
+    end: date
+    occurrences: tuple[UpcomingOccurrence, ...]
+    # Estimated card statements with something due in the window.
+    card_payments: tuple[CardStatement, ...]
 
 
 def _optional_text(value: str | None, field: str, max_length: int) -> str | None:
@@ -220,6 +263,43 @@ class RecurrenceService:
     def delete(self, user_id: int, recurrence_id: int) -> None:
         """Delete the template and its occurrences; the movements it created stay."""
         self._recurrences.delete(self._recurrence(user_id, recurrence_id).id)
+
+    def create_for_loan(self, user_id: int, loan: Loan) -> Recurrence:
+        """ "Agregar a próximos pagos": a monthly expense template for the loan's installments,
+        from the first one due on or after today to the last one."""
+        if loan.account_id is None:
+            raise DomainValidationError("Set the account that pays the loan first")
+        account = self._account(user_id, loan.account_id)
+        base = self.base_currency(user_id)
+        if account.currency != base.code:
+            raise DomainValidationError(
+                f"The account that pays the loan must be in the base currency ({base.code})"
+            )
+        today = self.today(user_id)
+        paid = installments_due(loan.first_due_on, loan.installments_total, today)
+        if paid > 0 and loan.due_on(paid) == today:
+            paid -= 1
+        if paid >= loan.installments_total:
+            raise DomainValidationError("Every installment of this loan is already due")
+        return self.create(
+            user_id,
+            RecurrenceInput(
+                name=loan.name,
+                kind=RecurrenceKind.EXPENSE,
+                amount=Money(loan.installment_amount, base).to_decimal_string(),
+                account_id=account.id,
+                category_id=loan.category_id,
+                frequency=Frequency.MONTHLY,
+                days_of_month=(loan.first_due_on.day,),
+                anchor_on=loan.due_on(paid + 1),
+                ends_on=loan.last_due_on,
+                loan_id=loan.id,
+            ),
+        )
+
+    def recurrence_ids_by_loan(self, user_id: int) -> dict[int, int]:
+        """Loans' ``LoanRecurrences`` port."""
+        return self._recurrences.ids_by_loan(user_id)
 
     # --- Occurrences -----------------------------------------------------------------------
 
@@ -454,3 +534,82 @@ class RecurrenceAccountReferences:
 
     def describe_use(self, account_id: int) -> str | None:
         return "a recurrence" if self._recurrences.account_in_use(account_id) else None
+
+
+class UpcomingService:
+    """Upcoming payments by date: pending occurrences (from 60 days ago, so overdue ones show
+    first) with a possible match, and the estimated card payments."""
+
+    def __init__(
+        self,
+        *,
+        recurrences: RecurrenceRepository,
+        occurrences: OccurrenceRepository,
+        candidates: MatchCandidateReader,
+        accounts: AccountReader,
+        loans: LoanReader,
+        cards: CardStatementReader,
+        users: UserReader,
+        clock: Clock,
+    ) -> None:
+        self._recurrences = recurrences
+        self._occurrences = occurrences
+        self._candidates = candidates
+        self._accounts = accounts
+        self._loans = loans
+        self._cards = cards
+        self._users = users
+        self._clock = clock
+
+    def upcoming(self, user_id: int, days: int) -> UpcomingReport:
+        user = self._users.get_by_id(user_id)
+        if user is None:
+            raise NotFoundError("User not found")
+        today = local_today(self._clock, user.timezone)
+        start, end = today - UPCOMING_LOOKBACK, today + timedelta(days=days)
+        templates = self._recurrences.list(user_id, active_only=True)
+        resolved = {
+            (occurrence.recurrence_id, occurrence.due_on)
+            for occurrence in self._occurrences.between(
+                [template.id for template in templates], start, end
+            )
+        }
+        pending = [
+            PendingOccurrence(recurrence=template, due_on=due_on)
+            for template in templates
+            for due_on in template.schedule.dates_between(start, end)
+            if (template.id, due_on) not in resolved
+        ]
+        window = timedelta(days=MATCH_WINDOW_DAYS)
+        matches = find_matches(
+            pending, self._candidates.unlinked_between(user_id, start - window, end + window)
+        )
+        occurrences = []
+        for item in sorted(pending, key=lambda entry: (entry.due_on, entry.recurrence.values.name)):
+            values = item.recurrence.values
+            account = self._accounts.get(user_id, values.account_id)
+            loan = self._loans.get(user_id, values.loan_id) if values.loan_id else None
+            occurrences.append(
+                UpcomingOccurrence(
+                    recurrence=item.recurrence,
+                    due_on=item.due_on,
+                    currency=get_currency(account.currency if account else user.base_currency),
+                    match=matches.get((item.recurrence.id, item.due_on)),
+                    loan=loan,
+                )
+            )
+        _, statements = self._cards.card_statements(user_id)
+        card_payments = tuple(
+            statement
+            for statement in statements
+            if statement.due_on is not None
+            and start <= statement.due_on <= end
+            and statement.amount_due.amount > 0
+        )
+        return UpcomingReport(
+            today=today,
+            start=start,
+            end=end,
+            occurrences=tuple(occurrences),
+            card_payments=card_payments,
+        )

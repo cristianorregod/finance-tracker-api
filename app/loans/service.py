@@ -42,6 +42,12 @@ class UserReader(Protocol):
     def get_by_id(self, user_id: int) -> User | None: ...
 
 
+class LoanRecurrences(Protocol):
+    def ids_by_loan(self, user_id: int) -> dict[int, int]:
+        """The recurrence of each loan that has one ("Agregar a próximos pagos")."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class LoanInput:
     """Loan attributes as clients send them (the installment as a decimal string in the base
@@ -75,6 +81,8 @@ class LoanStatus:
     # recorded in its month.
     last_due: Installment | None
     last_due_registered: bool | None
+    # The recurrence that lists its installments in upcoming payments.
+    recurrence_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +111,7 @@ class LoanService:
         users: UserReader,
         ledger: LoanLedger,
         clock: Clock,
+        recurrences: LoanRecurrences | None = None,
     ) -> None:
         self._loans = loans
         self._accounts = accounts
@@ -110,6 +119,7 @@ class LoanService:
         self._users = users
         self._ledger = ledger
         self._clock = clock
+        self._recurrences = recurrences
 
     def base_currency(self, user_id: int) -> Currency:
         return get_currency(self._user(user_id).base_currency)
@@ -177,6 +187,7 @@ class LoanService:
 
     def _statuses(self, user_id: int, loans: Sequence[Loan], today: date) -> list[LoanStatus]:
         categories = {c.id: c for c in self._categories.list_for_user(user_id)}
+        recurrences = self._recurrences.ids_by_loan(user_id) if self._recurrences else {}
         statuses = []
         for loan in loans:
             paid = installments_due(loan.first_due_on, loan.installments_total, today)
@@ -199,6 +210,7 @@ class LoanService:
                     ),
                     last_due=last_due,
                     last_due_registered=registered,
+                    recurrence_id=recurrences.get(loan.id),
                 )
             )
         return statuses

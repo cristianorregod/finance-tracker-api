@@ -1,4 +1,5 @@
-"""SQLAlchemy persistence for recurrences and their resolved occurrences."""
+"""SQLAlchemy persistence for recurrences and their resolved occurrences, plus the query for
+match candidates."""
 
 from collections.abc import Sequence
 from datetime import date, datetime
@@ -11,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     String,
     UniqueConstraint,
+    and_,
     delete,
     or_,
     select,
@@ -18,12 +20,13 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy.orm import Mapped, Session, aliased, mapped_column
 
 from app.core.db import Base, UTCDateTime
 from app.core.errors import ConflictError
 from app.recurrences.domain import (
     Frequency,
+    MatchCandidate,
     Occurrence,
     OccurrenceStatus,
     Recurrence,
@@ -31,6 +34,8 @@ from app.recurrences.domain import (
     RecurrenceValues,
     Schedule,
 )
+from app.transactions.domain import TransactionKind
+from app.transactions.infrastructure import TransactionEntryModel, TransactionModel
 
 _KIND_VALUES = ", ".join(f"'{kind.value}'" for kind in RecurrenceKind)
 _FREQUENCY_VALUES = ", ".join(f"'{frequency.value}'" for frequency in Frequency)
@@ -191,6 +196,12 @@ class SqlAlchemyRecurrenceRepository:
         )
         return _to_recurrence(row) if row is not None else None
 
+    def ids_by_loan(self, user_id: int) -> dict[int, int]:
+        query = select(RecurrenceModel.loan_id, RecurrenceModel.id).where(
+            RecurrenceModel.user_id == user_id, RecurrenceModel.loan_id.is_not(None)
+        )
+        return {loan_id: recurrence_id for loan_id, recurrence_id in self._session.execute(query)}
+
     def add(self, user_id: int, values: RecurrenceValues, *, now: datetime) -> Recurrence:
         row = RecurrenceModel(user_id=user_id, created_at=now, updated_at=now)
         _apply(row, values)
@@ -291,3 +302,80 @@ class SqlAlchemyOccurrenceRepository:
             RecurrenceOccurrenceModel.transaction_id == transaction_id
         )
         return self._session.scalar(query.limit(1)) is not None
+
+
+_MATCHABLE = (
+    TransactionKind.INCOME.value,
+    TransactionKind.EXPENSE.value,
+    TransactionKind.TRANSFER.value,
+)
+
+
+class SqlAlchemyMatchCandidateReader:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def unlinked_between(self, user_id: int, start: date, end: date) -> list[MatchCandidate]:
+        # The source entry: the only one of income and expenses, the outgoing one of a
+        # transfer. The target entry exists for transfers only.
+        source = aliased(TransactionEntryModel)
+        target = aliased(TransactionEntryModel)
+        query = (
+            select(
+                TransactionModel.id,
+                TransactionModel.kind,
+                TransactionModel.occurred_on,
+                source.account_id,
+                target.account_id,
+                TransactionModel.category_id,
+                source.amount,
+                TransactionModel.description,
+            )
+            .join(source, source.transaction_id == TransactionModel.id)
+            .outerjoin(
+                target,
+                and_(
+                    target.transaction_id == TransactionModel.id,
+                    target.id != source.id,
+                    target.amount > 0,
+                ),
+            )
+            .outerjoin(
+                RecurrenceOccurrenceModel,
+                RecurrenceOccurrenceModel.transaction_id == TransactionModel.id,
+            )
+            .where(
+                TransactionModel.user_id == user_id,
+                TransactionModel.kind.in_(_MATCHABLE),
+                TransactionModel.occurred_on >= start,
+                TransactionModel.occurred_on <= end,
+                RecurrenceOccurrenceModel.id.is_(None),
+                or_(
+                    TransactionModel.kind != TransactionKind.TRANSFER.value,
+                    source.amount < 0,
+                ),
+            )
+            .order_by(TransactionModel.occurred_on, TransactionModel.id)
+        )
+        return [
+            MatchCandidate(
+                transaction_id=transaction_id,
+                kind=kind,
+                occurred_on=occurred_on,
+                account_id=account_id,
+                to_account_id=to_account_id,
+                category_id=category_id,
+                amount=abs(amount),
+                description=description,
+            )
+            for (
+                transaction_id,
+                kind,
+                occurred_on,
+                account_id,
+                to_account_id,
+                category_id,
+                amount,
+                description,
+            ) in self._session.execute(query)
+        ]

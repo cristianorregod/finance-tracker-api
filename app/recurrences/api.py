@@ -1,9 +1,9 @@
 """HTTP adapter for recurrences: templates and their occurrences."""
 
 import datetime as dt
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Depends, Path, Response, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.loans.infrastructure import SqlAlchemyLoanRepository
 from app.recurrences.domain import Frequency, Occurrence, OccurrenceStatus, RecurrenceKind
 from app.recurrences.infrastructure import (
+    SqlAlchemyMatchCandidateReader,
     SqlAlchemyOccurrenceRepository,
     SqlAlchemyRecurrenceRepository,
 )
@@ -26,10 +27,14 @@ from app.recurrences.service import (
     RecurrenceInput,
     RecurrenceService,
     RecurrenceView,
+    UpcomingReport,
+    UpcomingService,
 )
+from app.reports.api import build_report_service
 from app.transactions.api import TransactionResponse, build_transaction_service
 
 router = APIRouter(prefix="/v1/recurrences", tags=["recurrences"])
+upcoming_router = APIRouter(prefix="/v1/reports", tags=["recurrences"])
 
 _TEXT_LIMIT = 200
 _NOTES_LIMIT = 4000
@@ -38,6 +43,8 @@ _AMOUNT_LIMIT = 40
 DecimalAmount = Annotated[str, Field(min_length=1, max_length=_AMOUNT_LIMIT)]
 DayOfMonth = Annotated[int, Field(ge=1, le=31)]
 DueDate = Annotated[dt.date, Path(description="Due date of the occurrence")]
+# Longest look-ahead of upcoming payments.
+MAX_UPCOMING_DAYS = 92
 
 
 # --- Schemas -----------------------------------------------------------------------------
@@ -199,6 +206,112 @@ class ConfirmedOccurrenceResponse(OccurrenceResponse):
     transaction: TransactionResponse
 
 
+class UpcomingMatchResponse(BaseModel):
+    """A recorded transaction that looks like the occurrence ("Parece registrado"): confirm
+    with its ``transaction_id`` to link it ("Es este")."""
+
+    transaction_id: int
+    occurred_on: dt.date
+    amount: str
+    description: str
+
+
+class UpcomingInstallmentResponse(BaseModel):
+    # "Cuota 28 de 60".
+    number: int
+    total: int
+
+
+class UpcomingItemResponse(BaseModel):
+    type: Literal["recurrence", "card_payment"]
+    due_on: dt.date
+    # The date passed and it is still pending ("Atrasado").
+    overdue: bool
+    name: str
+    # Positive, in `currency`: the template amount, or what is due on the card.
+    amount: str
+    currency: str
+    is_estimate: bool
+    # The account of the template, or the card.
+    account_id: int
+    # Recurrences only.
+    recurrence_id: int | None = None
+    kind: RecurrenceKind | None = None
+    to_account_id: int | None = None
+    category_id: int | None = None
+    loan_id: int | None = None
+    installment: UpcomingInstallmentResponse | None = None
+    match: UpcomingMatchResponse | None = None
+    # Card payments only.
+    statement_on: dt.date | None = None
+
+
+class UpcomingResponse(BaseModel):
+    on: dt.date
+    start: dt.date = Field(serialization_alias="from")
+    end: dt.date = Field(serialization_alias="to")
+    # By due date: overdue first.
+    items: list[UpcomingItemResponse]
+
+    @classmethod
+    def from_domain(cls, report: UpcomingReport) -> "UpcomingResponse":
+        items = []
+        for occurrence in report.occurrences:
+            values = occurrence.recurrence.values
+            match = occurrence.match
+            loan = occurrence.loan
+            number = occurrence.installment_number
+            items.append(
+                UpcomingItemResponse(
+                    type="recurrence",
+                    due_on=occurrence.due_on,
+                    overdue=occurrence.due_on < report.today,
+                    name=values.name,
+                    amount=Money(values.amount, occurrence.currency).to_decimal_string(),
+                    currency=occurrence.currency.code,
+                    is_estimate=values.is_estimate,
+                    account_id=values.account_id,
+                    recurrence_id=occurrence.recurrence.id,
+                    kind=values.kind,
+                    to_account_id=values.to_account_id,
+                    category_id=values.category_id,
+                    loan_id=values.loan_id,
+                    installment=(
+                        UpcomingInstallmentResponse(number=number, total=loan.installments_total)
+                        if loan is not None and number is not None
+                        else None
+                    ),
+                    match=(
+                        UpcomingMatchResponse(
+                            transaction_id=match.transaction_id,
+                            occurred_on=match.occurred_on,
+                            amount=Money(match.amount, occurrence.currency).to_decimal_string(),
+                            description=match.description,
+                        )
+                        if match is not None
+                        else None
+                    ),
+                )
+            )
+        for statement in report.card_payments:
+            assert statement.due_on is not None
+            items.append(
+                UpcomingItemResponse(
+                    type="card_payment",
+                    due_on=statement.due_on,
+                    overdue=statement.due_on < report.today,
+                    name=statement.account.name,
+                    amount=statement.amount_due.to_decimal_string(),
+                    currency=statement.account.currency,
+                    is_estimate=True,
+                    account_id=statement.account.id,
+                    statement_on=statement.statement_on,
+                )
+            )
+        items.sort(key=lambda item: (item.due_on, item.type != "recurrence", item.name))
+        return cls(on=report.today, start=report.start, end=report.end, items=items)
+
+
 # --- Dependencies ------------------------------------------------------------------------
 
 
@@ -221,6 +334,22 @@ def get_recurrence_service(session: SessionDep, clock: ClockDep) -> RecurrenceSe
 
 
 RecurrenceServiceDep = Annotated[RecurrenceService, Depends(get_recurrence_service)]
+
+
+def get_upcoming_service(session: SessionDep, clock: ClockDep) -> UpcomingService:
+    return UpcomingService(
+        recurrences=SqlAlchemyRecurrenceRepository(session),
+        occurrences=SqlAlchemyOccurrenceRepository(session),
+        candidates=SqlAlchemyMatchCandidateReader(session),
+        accounts=SqlAlchemyAccountRepository(session),
+        loans=SqlAlchemyLoanRepository(session),
+        cards=build_report_service(session, clock),
+        users=SqlAlchemyUserRepository(session),
+        clock=clock,
+    )
+
+
+UpcomingServiceDep = Annotated[UpcomingService, Depends(get_upcoming_service)]
 
 
 # --- Routes ------------------------------------------------------------------------------
@@ -313,3 +442,14 @@ def undo_occurrence(
     """Make a skipped or confirmed occurrence pending again; its movement, if any, stays."""
     recurrences.undo(principal.user_id, recurrence_id, due_on)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@upcoming_router.get("/upcoming", response_model=UpcomingResponse)
+def read_upcoming(
+    principal: ReportsReader,
+    upcoming: UpcomingServiceDep,
+    days: Annotated[int, Query(ge=1, le=MAX_UPCOMING_DAYS)] = 30,
+) -> UpcomingResponse:
+    """Pending occurrences from 60 days ago to ``days`` ahead (with a possible match) and the
+    estimated card payments, by date."""
+    return UpcomingResponse.from_domain(upcoming.upcoming(principal.user_id, days))

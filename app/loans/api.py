@@ -18,6 +18,8 @@ from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.loans.domain import MAX_INSTALLMENTS
 from app.loans.infrastructure import SqlAlchemyLoanLedger, SqlAlchemyLoanRepository
 from app.loans.service import Installment, LoanInput, LoanService, LoanStatus, LoanSummary
+from app.recurrences.api import build_recurrence_service
+from app.recurrences.infrastructure import SqlAlchemyRecurrenceRepository
 
 router = APIRouter(prefix="/v1/loans", tags=["loans"])
 
@@ -61,6 +63,8 @@ class LoanResponse(BaseModel):
     next_installment: InstallmentResponse | None
     # The last installment due by today ("Cuota de noviembre registrada / sin registrar").
     last_due: LastDueResponse | None
+    # The recurrence that lists the installments in upcoming payments.
+    recurrence_id: int | None
 
     @classmethod
     def from_domain(cls, item: LoanStatus, base: Currency) -> "LoanResponse":
@@ -94,6 +98,7 @@ class LoanResponse(BaseModel):
                 if item.last_due is not None
                 else None
             ),
+            recurrence_id=item.recurrence_id,
         )
 
 
@@ -136,6 +141,9 @@ class CreateLoanRequest(BaseModel):
     category_id: ReferenceId
     # The account that pays (for upcoming payments).
     account_id: ReferenceId | None = None
+    # "Agregar a próximos pagos": also create a monthly recurrence for the installments, from
+    # the next one due (needs account_id).
+    add_to_upcoming: bool = False
 
 
 class UpdateLoanRequest(BaseModel):
@@ -181,6 +189,7 @@ def build_loan_service(session: Session, clock: Clock) -> LoanService:
         users=SqlAlchemyUserRepository(session),
         ledger=SqlAlchemyLoanLedger(session),
         clock=clock,
+        recurrences=SqlAlchemyRecurrenceRepository(session),
     )
 
 
@@ -211,9 +220,18 @@ def list_loans(
 
 @router.post("", response_model=LoanResponse, status_code=status.HTTP_201_CREATED)
 def create_loan(
-    payload: CreateLoanRequest, principal: SessionPrincipal, loans: LoanServiceDep
+    payload: CreateLoanRequest,
+    principal: SessionPrincipal,
+    loans: LoanServiceDep,
+    session: SessionDep,
+    clock: ClockDep,
 ) -> LoanResponse:
-    loan = loans.create_loan(principal.user_id, LoanInput(**payload.model_dump()))
+    loan = loans.create_loan(
+        principal.user_id, LoanInput(**payload.model_dump(exclude={"add_to_upcoming"}))
+    )
+    if payload.add_to_upcoming:
+        # Same unit of work: the loan is not created if its recurrence cannot be.
+        build_recurrence_service(session, clock).create_for_loan(principal.user_id, loan)
     return _present(loans, principal.user_id, loan.id)
 
 

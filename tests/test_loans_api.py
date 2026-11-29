@@ -98,6 +98,7 @@ def test_recetario_4_5_vehicle_loan_card(
         "pending_amount": "39600000",
         "next_installment": {"number": 28, "due_on": "2026-12-05"},
         "last_due": {"number": 27, "due_on": "2026-11-05", "registered": True},
+        "recurrence_id": None,
     }
     # Creating the card changes no balance and no net worth.
     assert int(net_worth["net_worth"]) - 1_200_000 == int(after_payment["net_worth"])

@@ -15,6 +15,8 @@ from app.core.dates import clamped_date
 from app.core.numbers import ceil_div
 
 MAX_NAME_LENGTH = 60
+# A transaction this many days around a due date can be offered as its match.
+MATCH_WINDOW_DAYS = 3
 
 
 class RecurrenceKind(StrEnum):
@@ -131,6 +133,57 @@ class Occurrence:
     transaction_id: int | None
 
 
+@dataclass(frozen=True, slots=True)
+class MatchCandidate:
+    """A transaction no occurrence points at."""
+
+    transaction_id: int
+    kind: str
+    occurred_on: date
+    # The account of income and expenses, or the source of a transfer.
+    account_id: int
+    to_account_id: int | None
+    category_id: int | None
+    # Positive, in the currency of ``account_id``.
+    amount: int
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class PendingOccurrence:
+    recurrence: Recurrence
+    due_on: date
+
+
+def find_matches(
+    pending: Sequence[PendingOccurrence], candidates: Sequence[MatchCandidate]
+) -> dict[tuple[int, date], MatchCandidate]:
+    """Offer each pending occurrence, earliest first, the closest unused transaction of the
+    same kind, account(s) and category within ``MATCH_WINDOW_DAYS`` of its due date."""
+    used: set[int] = set()
+    matches: dict[tuple[int, date], MatchCandidate] = {}
+    for item in sorted(pending, key=lambda entry: (entry.due_on, entry.recurrence.id)):
+        values = item.recurrence.values
+        eligible = [
+            candidate
+            for candidate in candidates
+            if candidate.transaction_id not in used
+            and candidate.kind == values.kind.value
+            and candidate.account_id == values.account_id
+            and candidate.to_account_id == values.to_account_id
+            and candidate.category_id == values.category_id
+            and abs((candidate.occurred_on - item.due_on).days) <= MATCH_WINDOW_DAYS
+        ]
+        if eligible:
+            best = min(
+                eligible,
+                key=lambda c: (abs((c.occurred_on - item.due_on).days), c.transaction_id),
+            )
+            used.add(best.transaction_id)
+            matches[(item.recurrence.id, item.due_on)] = best
+    return matches
+
+
 class RecurrenceRepository(Protocol):
     def get(self, user_id: int, recurrence_id: int) -> Recurrence | None:
         """The template if it exists and belongs to ``user_id``."""
@@ -139,6 +192,10 @@ class RecurrenceRepository(Protocol):
     def list(self, user_id: int, *, active_only: bool) -> list[Recurrence]: ...
 
     def for_loan(self, loan_id: int) -> Recurrence | None: ...
+
+    def ids_by_loan(self, user_id: int) -> dict[int, int]:
+        """Template id per loan id, for the user's templates linked to a loan."""
+        ...
 
     def add(self, user_id: int, values: RecurrenceValues, *, now: datetime) -> Recurrence:
         """Persist a new template. Raises ConflictError if the loan already has one."""
@@ -174,3 +231,10 @@ class OccurrenceRepository(Protocol):
     def delete(self, recurrence_id: int, due_on: date) -> None: ...
 
     def is_linked(self, transaction_id: int) -> bool: ...
+
+
+class MatchCandidateReader(Protocol):
+    def unlinked_between(self, user_id: int, start: date, end: date) -> list[MatchCandidate]:
+        """Income, expenses and transfers dated in ``start``..``end`` that no occurrence
+        points at."""
+        ...
