@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     auth_jwt_secret: SecretStr = Field(default=SecretStr(""), validate_default=True)
     access_token_ttl_minutes: int = Field(default=15, gt=0)
     refresh_token_ttl_days: int = Field(default=30, gt=0)
+    # Per API key and per process: see docs/design/phase-4-capture.md, section 3.
+    api_key_rate_limit_per_minute: int = Field(default=60, gt=0)
     cors_origins: Annotated[list[str] | None, NoDecode] = None
     default_timezone: str = "America/Bogota"
     sql_echo: bool = False

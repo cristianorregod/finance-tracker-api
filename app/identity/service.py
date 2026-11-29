@@ -2,14 +2,22 @@
 
 import re
 import uuid
-from datetime import timedelta
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import NoReturn
 
 from app.core.clock import Clock, is_valid_timezone
-from app.core.errors import AuthenticationError, ConflictError, DomainValidationError
+from app.core.errors import (
+    AuthenticationError,
+    ConflictError,
+    DomainValidationError,
+    NotFoundError,
+)
 from app.core.security import (
     BCRYPT_MAX_PASSWORD_BYTES,
     AccessTokenCodec,
+    generate_api_key,
     generate_opaque_token,
     hash_password,
     hash_token,
@@ -17,9 +25,12 @@ from app.core.security import (
 )
 from app.currencies.domain import DEFAULT_BASE_CURRENCY
 from app.identity.domain import (
+    ApiKey,
+    ApiKeyRepository,
     RefreshToken,
     RefreshTokenRepository,
     Role,
+    Scope,
     TokenPair,
     UnitOfWork,
     User,
@@ -29,6 +40,12 @@ from app.identity.domain import (
 
 INVALID_CREDENTIALS_MESSAGE = "Invalid email or password"
 INVALID_REFRESH_TOKEN_MESSAGE = "Invalid or expired refresh token"
+INVALID_API_KEY_MESSAGE = "Invalid, expired or revoked API key"
+API_KEY_NOT_FOUND_MESSAGE = "API key not found"
+MAX_API_KEY_NAME_LENGTH = 60
+MAX_ACTIVE_API_KEYS = 20
+# `last_used_at` is written at most this often, so authenticated reads rarely write.
+LAST_USED_RESOLUTION = timedelta(minutes=1)
 MIN_PASSWORD_LENGTH = 8
 MAX_EMAIL_LENGTH = 320
 MAX_NAME_LENGTH = 200
@@ -188,3 +205,94 @@ class UserService:
         )
         self._provisioner.provision(user.id)
         return user
+
+
+@dataclass(frozen=True, slots=True)
+class CreatedApiKey:
+    api_key: ApiKey
+    # Returned to the user exactly once and never stored.
+    plaintext: str
+
+
+def _parse_scopes(scopes: Iterable[str]) -> tuple[Scope, ...]:
+    parsed: dict[Scope, None] = {}
+    for value in scopes:
+        try:
+            parsed[Scope(value)] = None
+        except ValueError as exc:
+            raise DomainValidationError(f"Unknown scope {value!r}") from exc
+    if not parsed:
+        raise DomainValidationError("An API key needs at least one scope")
+    return tuple(parsed)
+
+
+class ApiKeyService:
+    """API keys for integrations (iPhone Shortcuts, MCP): created and revoked from a session,
+    then used as ``Authorization: Bearer ftk_...`` with a fixed set of scopes."""
+
+    def __init__(self, *, api_keys: ApiKeyRepository, users: UserRepository, clock: Clock) -> None:
+        self._api_keys = api_keys
+        self._users = users
+        self._clock = clock
+
+    def create_key(
+        self,
+        user_id: int,
+        *,
+        name: str,
+        scopes: Iterable[str],
+        expires_at: datetime | None = None,
+    ) -> CreatedApiKey:
+        name = name.strip()
+        if not name or len(name) > MAX_API_KEY_NAME_LENGTH:
+            raise DomainValidationError(
+                f"Name must be between 1 and {MAX_API_KEY_NAME_LENGTH} characters"
+            )
+        parsed_scopes = _parse_scopes(scopes)
+        now = self._clock.now()
+        if expires_at is not None:
+            if expires_at.tzinfo is None or expires_at.utcoffset() is None:
+                raise DomainValidationError("expires_at must include a timezone")
+            if expires_at <= now:
+                raise DomainValidationError("expires_at must be in the future")
+        usable = [key for key in self._api_keys.list_unrevoked(user_id) if key.is_usable(now)]
+        if len(usable) >= MAX_ACTIVE_API_KEYS:
+            raise ConflictError(
+                f"A user can have at most {MAX_ACTIVE_API_KEYS} active API keys; revoke one first"
+            )
+
+        prefix, plaintext = generate_api_key()
+        api_key = self._api_keys.add(
+            user_id=user_id,
+            name=name,
+            prefix=prefix,
+            key_hash=hash_token(plaintext),
+            scopes=parsed_scopes,
+            expires_at=expires_at,
+            now=now,
+        )
+        return CreatedApiKey(api_key=api_key, plaintext=plaintext)
+
+    def list_keys(self, user_id: int) -> list[ApiKey]:
+        return self._api_keys.list_unrevoked(user_id)
+
+    def revoke_key(self, user_id: int, key_id: int) -> None:
+        """Revoke a key for good. Revoking an already revoked key does nothing."""
+        api_key = self._api_keys.get(user_id, key_id)
+        if api_key is None:
+            raise NotFoundError(API_KEY_NOT_FOUND_MESSAGE)
+        self._api_keys.revoke(api_key.id, now=self._clock.now())
+
+    def authenticate(self, raw_key: str) -> tuple[ApiKey, User]:
+        """Resolve a presented key. Unknown, revoked and expired keys, and keys of inactive
+        users, all fail with the same message."""
+        now = self._clock.now()
+        api_key = self._api_keys.get_by_hash(hash_token(raw_key))
+        if api_key is None or not api_key.is_usable(now):
+            raise AuthenticationError(INVALID_API_KEY_MESSAGE)
+        user = self._users.get_by_id(api_key.user_id)
+        if user is None or not user.is_active:
+            raise AuthenticationError(INVALID_API_KEY_MESSAGE)
+        if api_key.last_used_at is None or now - api_key.last_used_at >= LAST_USED_RESOLUTION:
+            self._api_keys.touch(api_key.id, now=now)
+        return api_key, user

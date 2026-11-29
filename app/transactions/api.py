@@ -15,7 +15,7 @@ from app.core.db import SessionDep
 from app.currencies.domain import Currency, Money, get_currency
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService
-from app.identity.api import ClockDep, CurrentPrincipal
+from app.identity.api import ClockDep, TransactionsReader, TransactionsWriter
 from app.identity.domain import Principal
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.transactions.domain import Entry, Transaction, TransactionKind, TransactionSource
@@ -199,7 +199,7 @@ TransactionServiceDep = Annotated[TransactionService, Depends(get_transaction_se
 
 
 def source_for(principal: Principal) -> TransactionSource:
-    """Interactive sessions record `manual`; API keys (Phase 4) will record `api`."""
+    """Interactive sessions record `manual`; API keys record `api`."""
     return TransactionSource.API if principal.auth_method == "api_key" else TransactionSource.MANUAL
 
 
@@ -208,7 +208,7 @@ def source_for(principal: Principal) -> TransactionSource:
 
 @router.get("", response_model=TransactionPageResponse)
 def list_transactions(
-    principal: CurrentPrincipal,
+    principal: TransactionsReader,
     transactions: TransactionServiceDep,
     start: Annotated[dt.date | None, Query(alias="from")] = None,
     end: Annotated[dt.date | None, Query(alias="to")] = None,
@@ -254,7 +254,7 @@ def list_transactions(
 @router.post("", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 def create_transaction(
     payload: Annotated[TransactionRequest, Body()],
-    principal: CurrentPrincipal,
+    principal: TransactionsWriter,
     transactions: TransactionServiceDep,
 ) -> TransactionResponse:
     transaction = transactions.create_transaction(
@@ -267,7 +267,7 @@ def create_transaction(
 
 @router.post("/batch", response_model=BatchResponse, status_code=status.HTTP_201_CREATED)
 def create_batch(
-    payload: BatchRequest, principal: CurrentPrincipal, transactions: TransactionServiceDep
+    payload: BatchRequest, principal: TransactionsWriter, transactions: TransactionServiceDep
 ) -> BatchResponse:
     group_id, created = transactions.create_batch(
         principal.user_id,
@@ -283,7 +283,7 @@ def create_batch(
 
 @router.get("/{transaction_id}", response_model=TransactionResponse)
 def read_transaction(
-    transaction_id: ResourceId, principal: CurrentPrincipal, transactions: TransactionServiceDep
+    transaction_id: ResourceId, principal: TransactionsReader, transactions: TransactionServiceDep
 ) -> TransactionResponse:
     transaction = transactions.get_transaction(principal.user_id, transaction_id)
     return TransactionResponse.from_domain(
@@ -295,7 +295,7 @@ def read_transaction(
 def update_transaction(
     transaction_id: ResourceId,
     payload: UpdateTransactionRequest,
-    principal: CurrentPrincipal,
+    principal: TransactionsWriter,
     transactions: TransactionServiceDep,
 ) -> TransactionResponse:
     transaction = transactions.update_transaction(
@@ -309,7 +309,7 @@ def update_transaction(
 @router.delete("/{transaction_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_transaction(
     transaction_id: ResourceId,
-    principal: CurrentPrincipal,
+    principal: TransactionsWriter,
     transactions: TransactionServiceDep,
     delete_group: bool = False,
 ) -> Response:

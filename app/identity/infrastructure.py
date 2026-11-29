@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.core.db import Base, UTCDateTime
 from app.core.errors import ConflictError
 from app.currencies.domain import DEFAULT_BASE_CURRENCY
-from app.identity.domain import RefreshToken, Role, User
+from app.identity.domain import ApiKey, RefreshToken, Role, Scope, User
 
 _ROLE_VALUES = ", ".join(f"'{role.value}'" for role in Role)
 
@@ -44,6 +44,22 @@ class RefreshTokenModel(Base):
     replaced_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("refresh_tokens.id", ondelete="SET NULL")
     )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class ApiKeyModel(Base):
+    __tablename__ = "api_keys"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    prefix: Mapped[str] = mapped_column(String(8))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    # Space-separated, e.g. "transactions:write reports:read".
+    scopes: Mapped[str] = mapped_column(String(200))
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
 
 
@@ -170,3 +186,77 @@ class SqlAlchemyRefreshTokenRepository:
             .values(revoked_at=revoked_at)
         )
         return cast(CursorResult, result).rowcount
+
+
+def _to_api_key(row: ApiKeyModel) -> ApiKey:
+    return ApiKey(
+        id=row.id,
+        user_id=row.user_id,
+        name=row.name,
+        prefix=row.prefix,
+        key_hash=row.key_hash,
+        scopes=tuple(Scope(value) for value in row.scopes.split()),
+        expires_at=row.expires_at,
+        revoked_at=row.revoked_at,
+        last_used_at=row.last_used_at,
+        created_at=row.created_at,
+    )
+
+
+class SqlAlchemyApiKeyRepository:
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def add(
+        self,
+        *,
+        user_id: int,
+        name: str,
+        prefix: str,
+        key_hash: str,
+        scopes: tuple[Scope, ...],
+        expires_at: datetime | None,
+        now: datetime,
+    ) -> ApiKey:
+        row = ApiKeyModel(
+            user_id=user_id,
+            name=name,
+            prefix=prefix,
+            key_hash=key_hash,
+            scopes=" ".join(scope.value for scope in scopes),
+            expires_at=expires_at,
+            created_at=now,
+        )
+        self._session.add(row)
+        self._session.flush()
+        return _to_api_key(row)
+
+    def get(self, user_id: int, key_id: int) -> ApiKey | None:
+        row = self._session.scalar(
+            select(ApiKeyModel).where(ApiKeyModel.id == key_id, ApiKeyModel.user_id == user_id)
+        )
+        return _to_api_key(row) if row is not None else None
+
+    def get_by_hash(self, key_hash: str) -> ApiKey | None:
+        row = self._session.scalar(select(ApiKeyModel).where(ApiKeyModel.key_hash == key_hash))
+        return _to_api_key(row) if row is not None else None
+
+    def list_unrevoked(self, user_id: int) -> list[ApiKey]:
+        query = (
+            select(ApiKeyModel)
+            .where(ApiKeyModel.user_id == user_id, ApiKeyModel.revoked_at.is_(None))
+            .order_by(ApiKeyModel.created_at.desc(), ApiKeyModel.id.desc())
+        )
+        return [_to_api_key(row) for row in self._session.scalars(query)]
+
+    def revoke(self, key_id: int, *, now: datetime) -> None:
+        self._session.execute(
+            update(ApiKeyModel)
+            .where(ApiKeyModel.id == key_id, ApiKeyModel.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+
+    def touch(self, key_id: int, *, now: datetime) -> None:
+        self._session.execute(
+            update(ApiKeyModel).where(ApiKeyModel.id == key_id).values(last_used_at=now)
+        )

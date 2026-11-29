@@ -7,8 +7,17 @@ from typing import Literal, Protocol
 
 AuthMethod = Literal["jwt", "api_key"]
 
-# Scope granted to interactive (JWT) sessions. API keys (Phase 4) carry explicit scopes.
+# Scope granted to interactive (JWT) sessions. API keys carry explicit scopes.
 FULL_ACCESS_SCOPE = "*"
+
+
+class Scope(StrEnum):
+    """What an API key may do (docs/design/phase-4-capture.md, section 1)."""
+
+    TRANSACTIONS_WRITE = "transactions:write"
+    TRANSACTIONS_READ = "transactions:read"
+    ACCOUNTS_READ = "accounts:read"
+    REPORTS_READ = "reports:read"
 
 
 class Role(StrEnum):
@@ -25,6 +34,8 @@ class Principal:
     role: Role
     scopes: frozenset[str]
     auth_method: AuthMethod
+    # The key used, when auth_method is "api_key".
+    api_key_id: int | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -67,6 +78,25 @@ class RefreshToken:
     revoked_at: datetime | None
     replaced_by_id: int | None
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ApiKey:
+    id: int
+    user_id: int
+    name: str
+    # Public part of the key, shown in listings as `ftk_<prefix>`.
+    prefix: str
+    # SHA-256 of the whole key. The plaintext is never stored.
+    key_hash: str
+    scopes: tuple[Scope, ...]
+    expires_at: datetime | None
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+    created_at: datetime
+
+    def is_usable(self, now: datetime) -> bool:
+        return self.revoked_at is None and (self.expires_at is None or self.expires_at > now)
 
 
 class UserRepository(Protocol):
@@ -117,6 +147,36 @@ class RefreshTokenRepository(Protocol):
 
     def revoke_family(self, family_id: str, *, revoked_at: datetime) -> int:
         """Revoke every active token of a family. Returns how many were revoked."""
+        ...
+
+
+class ApiKeyRepository(Protocol):
+    def add(
+        self,
+        *,
+        user_id: int,
+        name: str,
+        prefix: str,
+        key_hash: str,
+        scopes: tuple[Scope, ...],
+        expires_at: datetime | None,
+        now: datetime,
+    ) -> ApiKey: ...
+
+    def get(self, user_id: int, key_id: int) -> ApiKey | None:
+        """The key if it exists and belongs to ``user_id``."""
+        ...
+
+    def get_by_hash(self, key_hash: str) -> ApiKey | None: ...
+
+    def list_unrevoked(self, user_id: int) -> list[ApiKey]:
+        """The user's keys that are not revoked (expired ones included), newest first."""
+        ...
+
+    def revoke(self, key_id: int, *, now: datetime) -> None: ...
+
+    def touch(self, key_id: int, *, now: datetime) -> None:
+        """Record that the key was just used."""
         ...
 
 

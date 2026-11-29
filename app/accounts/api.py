@@ -11,7 +11,7 @@ from app.accounts.service import AccountInput, AccountService
 from app.core.api import ResourceId
 from app.core.db import SessionDep
 from app.currencies.domain import Currency, Money, get_currency
-from app.identity.api import ClockDep, CurrentPrincipal
+from app.identity.api import AccountsReader, ClockDep, SessionPrincipal
 from app.reports.api import ReportServiceDep
 from app.reports.domain import AccountBalance
 from app.reports.service import ReportService
@@ -165,7 +165,7 @@ AccountServiceDep = Annotated[AccountService, Depends(get_account_service)]
 
 @router.get("", response_model=list[AccountResponse])
 def list_accounts(
-    principal: CurrentPrincipal,
+    principal: AccountsReader,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
     include_archived: bool = False,
@@ -177,7 +177,7 @@ def list_accounts(
 @router.post("", response_model=AccountResponse, status_code=status.HTTP_201_CREATED)
 def create_account(
     payload: CreateAccountRequest,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
 ) -> AccountResponse:
@@ -191,7 +191,7 @@ def create_account(
 @router.get("/{account_id}", response_model=AccountResponse)
 def read_account(
     account_id: ResourceId,
-    principal: CurrentPrincipal,
+    principal: AccountsReader,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
 ) -> AccountResponse:
@@ -203,7 +203,7 @@ def read_account(
 def update_account(
     account_id: ResourceId,
     payload: UpdateAccountRequest,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
 ) -> AccountResponse:
@@ -214,7 +214,7 @@ def update_account(
 @router.post("/{account_id}/archive", response_model=AccountResponse)
 def archive_account(
     account_id: ResourceId,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
 ) -> AccountResponse:
@@ -225,7 +225,7 @@ def archive_account(
 @router.post("/{account_id}/unarchive", response_model=AccountResponse)
 def unarchive_account(
     account_id: ResourceId,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     accounts: AccountServiceDep,
     reports: ReportServiceDep,
 ) -> AccountResponse:
@@ -235,7 +235,7 @@ def unarchive_account(
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_account(
-    account_id: ResourceId, principal: CurrentPrincipal, accounts: AccountServiceDep
+    account_id: ResourceId, principal: SessionPrincipal, accounts: AccountServiceDep
 ) -> Response:
     accounts.delete_account(principal.user_id, account_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

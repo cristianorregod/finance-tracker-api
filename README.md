@@ -30,6 +30,7 @@ current directory. Empty values count as unset. See [`.env.example`](.env.exampl
 | `AUTH_JWT_SECRET` | — | **Required**, at least 32 characters |
 | `ACCESS_TOKEN_TTL_MINUTES` | `15` | JWT access token lifetime |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token lifetime |
+| `API_KEY_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute per API key, counted per process |
 | `CORS_ORIGINS` | `http://localhost:5173` in development, none otherwise | Comma-separated |
 | `DEFAULT_TIMEZONE` | `America/Bogota` | IANA name; new users get it unless one is given |
 | `SQL_ECHO` | `false` | Logs SQL **with parameters**: local debugging only |
@@ -98,15 +99,16 @@ the settings file schema.
 
 ## API (v1)
 
-Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logout needs a
-`Bearer` access token, and users only ever see their own data (other users' resources are
-404).
+Interactive docs at `/docs`. Every `/v1` endpoint except login, refresh and logout needs
+`Authorization: Bearer <token>`, where the token is a JWT access token or an API key
+(`ftk_...`). Users only ever see their own data (other users' resources are 404).
 
 | Area | Endpoints |
 |---|---|
 | Health | `GET /health` |
 | Auth | `POST /v1/auth/login`, `/v1/auth/refresh`, `/v1/auth/logout` · `GET /v1/me` |
 | Users (admin) | `POST /v1/users` |
+| API keys (session only) | `GET`/`POST /v1/api-keys` · `DELETE /v1/api-keys/{id}` (revoke) |
 | Exchange rates | `GET /v1/exchange-rates?currency&from&to` · `PUT /v1/exchange-rates/{currency}/{date}` (admin) |
 | Accounts | `GET /v1/accounts?include_archived` · `POST /v1/accounts` (optional `opening_balance`) · `GET`/`PATCH`/`DELETE /v1/accounts/{id}` · `POST /v1/accounts/{id}/archive`, `/unarchive` |
 | Categories | `GET /v1/categories?include_archived` (tree) · `POST /v1/categories` · `PATCH`/`DELETE /v1/categories/{id}` · `POST /v1/categories/{id}/archive`, `/unarchive`, `/merge` |
@@ -120,6 +122,13 @@ Transaction filters: `from`, `to`, `account_id`, `category_id` (includes child c
 
 Errors always use the same shape: `{"error": {"code": "...", "message": "..."}}`. Validation
 errors (422) also include `details`.
+
+**API keys** are for integrations such as iPhone Shortcuts. The key is returned once, on
+creation; only its SHA-256 hash is stored. Each key has scopes: `transactions:write`,
+`transactions:read`, `accounts:read` and `reports:read` (categories, exchange rates and
+`/v1/me` only need a valid key). Managing keys, accounts, categories and admin resources needs
+a signed-in session. Keys are rate limited per process (429 with `Retry-After`). See
+[`docs/design/phase-4-capture.md`](docs/design/phase-4-capture.md).
 
 Refresh tokens are single-use. Presenting one that was already rotated is treated as theft:
 every token of that session (its "family") is revoked.

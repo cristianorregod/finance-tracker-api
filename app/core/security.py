@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import string
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -20,6 +21,14 @@ JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_TYPE = "access"
 _REQUIRED_ACCESS_CLAIMS = ["sub", "role", "type", "iat", "exp"]
 INVALID_ACCESS_TOKEN_MESSAGE = "Invalid or expired access token"
+
+# API keys look like `ftk_<prefix>_<secret>`. The marker tells them apart from JWTs (and makes
+# leaked keys easy to spot); the prefix is public and identifies the key in listings.
+API_KEY_MARKER = "ftk_"
+API_KEY_PREFIX_LENGTH = 8
+_API_KEY_PREFIX_ALPHABET = string.ascii_lowercase + string.digits
+# 32 random bytes: enough entropy for a fast hash (SHA-256) to be safe at rest.
+_API_KEY_SECRET_BYTES = 32
 
 
 def hash_password(password: str) -> str:
@@ -40,8 +49,18 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 def generate_opaque_token() -> str:
-    """Random, URL-safe token for refresh tokens (and API keys later)."""
+    """Random, URL-safe token for refresh tokens."""
     return secrets.token_urlsafe(48)
+
+
+def generate_api_key() -> tuple[str, str]:
+    """A new API key and its public prefix: ``("ab12cd34", "ftk_ab12cd34_<secret>")``."""
+    prefix = "".join(secrets.choice(_API_KEY_PREFIX_ALPHABET) for _ in range(API_KEY_PREFIX_LENGTH))
+    return prefix, f"{API_KEY_MARKER}{prefix}_{secrets.token_urlsafe(_API_KEY_SECRET_BYTES)}"
+
+
+def is_api_key(token: str) -> bool:
+    return token.startswith(API_KEY_MARKER)
 
 
 def hash_token(token: str) -> str:

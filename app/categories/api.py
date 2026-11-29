@@ -10,7 +10,7 @@ from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.categories.service import CategoryInput, CategoryService
 from app.core.api import ReferenceId, ResourceId
 from app.core.db import SessionDep
-from app.identity.api import ClockDep, CurrentPrincipal
+from app.identity.api import ClockDep, CurrentPrincipal, SessionPrincipal
 from app.transactions.infrastructure import SqlAlchemyCategoryUsage
 
 router = APIRouter(prefix="/v1/categories", tags=["categories"])
@@ -119,7 +119,7 @@ def list_categories(
 
 @router.post("", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
 def create_category(
-    payload: CreateCategoryRequest, principal: CurrentPrincipal, categories: CategoryServiceDep
+    payload: CreateCategoryRequest, principal: SessionPrincipal, categories: CategoryServiceDep
 ) -> CategoryResponse:
     category = categories.create_category(principal.user_id, CategoryInput(**payload.model_dump()))
     return CategoryResponse.from_domain(category)
@@ -129,7 +129,7 @@ def create_category(
 def update_category(
     category_id: ResourceId,
     payload: UpdateCategoryRequest,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     categories: CategoryServiceDep,
 ) -> CategoryResponse:
     category = categories.update_category(principal.user_id, category_id, payload.changes())
@@ -138,7 +138,7 @@ def update_category(
 
 @router.post("/{category_id}/archive", response_model=CategoryResponse)
 def archive_category(
-    category_id: ResourceId, principal: CurrentPrincipal, categories: CategoryServiceDep
+    category_id: ResourceId, principal: SessionPrincipal, categories: CategoryServiceDep
 ) -> CategoryResponse:
     category = categories.archive_category(principal.user_id, category_id)
     return CategoryResponse.from_domain(category)
@@ -146,7 +146,7 @@ def archive_category(
 
 @router.post("/{category_id}/unarchive", response_model=CategoryResponse)
 def unarchive_category(
-    category_id: ResourceId, principal: CurrentPrincipal, categories: CategoryServiceDep
+    category_id: ResourceId, principal: SessionPrincipal, categories: CategoryServiceDep
 ) -> CategoryResponse:
     category = categories.unarchive_category(principal.user_id, category_id)
     return CategoryResponse.from_domain(category)
@@ -154,7 +154,7 @@ def unarchive_category(
 
 @router.delete("/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_category(
-    category_id: ResourceId, principal: CurrentPrincipal, categories: CategoryServiceDep
+    category_id: ResourceId, principal: SessionPrincipal, categories: CategoryServiceDep
 ) -> Response:
     categories.delete_category(principal.user_id, category_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -164,7 +164,7 @@ def delete_category(
 def merge_category(
     category_id: ResourceId,
     payload: MergeCategoryRequest,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     categories: CategoryServiceDep,
 ) -> CategoryResponse:
     target = categories.merge_category(principal.user_id, category_id, payload.target_id)

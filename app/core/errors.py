@@ -51,12 +51,30 @@ class PermissionDeniedError(DomainError):
     status_code = HTTPStatus.FORBIDDEN
 
 
+class RateLimitedError(DomainError):
+    code = "rate_limited"
+    status_code = HTTPStatus.TOO_MANY_REQUESTS
+
+    def __init__(self, message: str, *, retry_after: int) -> None:
+        super().__init__(message)
+        # Whole seconds until the client may try again (the Retry-After header).
+        self.retry_after = retry_after
+
+
 _HTTP_STATUS_CODES = {
     HTTPStatus.UNAUTHORIZED: AuthenticationError.code,
     HTTPStatus.FORBIDDEN: PermissionDeniedError.code,
     HTTPStatus.NOT_FOUND: NotFoundError.code,
     HTTPStatus.METHOD_NOT_ALLOWED: "method_not_allowed",
 }
+
+
+def _error_headers(exc: DomainError) -> dict[str, str] | None:
+    if isinstance(exc, AuthenticationError):
+        return {"WWW-Authenticate": "Bearer"}
+    if isinstance(exc, RateLimitedError):
+        return {"Retry-After": str(exc.retry_after)}
+    return None
 
 
 def error_body(code: str, message: str, details: Any = None) -> dict[str, Any]:
@@ -80,11 +98,10 @@ def _validation_details(exc: RequestValidationError) -> list[dict[str, Any]]:
 
 async def _domain_error_handler(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, DomainError)
-    headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else None
     return JSONResponse(
         status_code=int(exc.status_code),
         content=error_body(exc.code, exc.message),
-        headers=headers,
+        headers=_error_headers(exc),
     )
 
 

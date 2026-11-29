@@ -14,7 +14,7 @@ from app.core.clock import Clock
 from app.core.db import SessionDep
 from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
 from app.currencies.service import ExchangeRateService
-from app.identity.api import ClockDep, CurrentPrincipal
+from app.identity.api import ClockDep, ReportsReader
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.reports.domain import CashFlow, CategorySpending, NetWorth, SpendingReport
 from app.reports.infrastructure import SqlAlchemyReportRepository
@@ -172,19 +172,19 @@ ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
 
 
 @router.get("/net-worth", response_model=NetWorthResponse)
-def read_net_worth(principal: CurrentPrincipal, reports: ReportServiceDep) -> NetWorthResponse:
+def read_net_worth(principal: ReportsReader, reports: ReportServiceDep) -> NetWorthResponse:
     return NetWorthResponse.from_domain(reports.net_worth(principal.user_id))
 
 
 @router.get("/reports/cash-flow", response_model=CashFlowResponse)
 def read_cash_flow(
-    principal: CurrentPrincipal, reports: ReportServiceDep, start: FromDate, end: ToDate
+    principal: ReportsReader, reports: ReportServiceDep, start: FromDate, end: ToDate
 ) -> CashFlowResponse:
     return CashFlowResponse.from_domain(reports.cash_flow(principal.user_id, start, end))
 
 
 @router.get("/reports/spending-by-category", response_model=SpendingResponse)
 def read_spending_by_category(
-    principal: CurrentPrincipal, reports: ReportServiceDep, start: FromDate, end: ToDate
+    principal: ReportsReader, reports: ReportServiceDep, start: FromDate, end: ToDate
 ) -> SpendingResponse:
     return SpendingResponse.from_domain(reports.spending_by_category(principal.user_id, start, end))
