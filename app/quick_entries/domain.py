@@ -28,25 +28,42 @@ class QuickEntryPlan:
     """How a quick entry was understood, ready to be recorded as a transaction."""
 
     kind: TransactionKind
+    # Positive, in the account currency (the source account of a transfer).
     amount: Money
     occurred_on: date
     description: str
     payee: str | None
+    # The account of an income or expense; the source account of a transfer.
     account: Account
     account_match: AccountMatch
-    category: Category
-    category_match: CategoryMatch
+    # None for transfers.
+    category: Category | None = None
+    category_match: CategoryMatch | None = None
+    # Transfers only: the destination account and what it receives (equal to ``amount`` when
+    # both accounts use the same currency).
+    to_account: Account | None = None
+    to_amount: Money | None = None
+    # Transfers between currencies: the amount sent or the amount received was estimated
+    # with the day's exchange rate (only one of them, the one the text did not say).
+    amount_estimated: bool = False
+    to_amount_estimated: bool = False
 
     @property
     def low_confidence(self) -> bool:
         return (
             self.account_match is AccountMatch.DEFAULT
             or self.category_match is CategoryMatch.FALLBACK
+            or self.amount_estimated
+            or self.to_amount_estimated
         )
 
     def confirmation(self) -> str:
-        """Short Spanish sentence for Siri, e.g. "Listo: $ 45.000 en Restaurantes con Tarjeta
-        Visa." It says so when the account or the category was a guess."""
+        """Short Spanish sentence for Siri, e.g. "Listo: 45.000 pesos en Restaurantes con
+        Tarjeta Visa." It says so when the account, the category or a transfer amount was a
+        guess."""
+        if self.kind is TransactionKind.TRANSFER:
+            return self._transfer_confirmation()
+        assert self.category is not None
         amount = spoken_amount(self.amount)
         if self.kind is TransactionKind.INCOME:
             sentence = f"Listo: ingreso de {amount} en {self.category.name} a {self.account.name}."
@@ -62,20 +79,38 @@ class QuickEntryPlan:
             sentence += " No estoy seguro de la cuenta; revísala en la app."
         return sentence
 
+    def _transfer_confirmation(self) -> str:
+        """ "Listo: transferencia de 20.000 pesos de Banco A a Ahorros." plus what the
+        destination receives when the currencies differ."""
+        assert self.to_account is not None and self.to_amount is not None
+        sentence = (
+            f"Listo: transferencia de {spoken_amount(self.amount)} de {self.account.name} "
+            f"a {self.to_account.name}"
+        )
+        if self.to_amount.currency != self.amount.currency:
+            sentence += f"; recibes {spoken_amount(self.to_amount)}"
+        sentence += "."
+        if self.amount_estimated or self.to_amount_estimated:
+            sentence += " Es un estimado con la TRM del día; ajústalo en la app."
+        return sentence
+
 
 def _group_thousands(value: int) -> str:
     return f"{value:,}".replace(",", ".")
 
 
 def spoken_amount(money: Money) -> str:
-    """ "$ 45.000" (whole pesos) or "US$ 12,99", with a plain space so Siri reads it well."""
+    """ "45.000 pesos" (whole pesos) or "12,99 dólares": the currency as a word, because
+    Siri's Spanish voice reads "$" as dollars."""
     unit = 10**money.currency.exponent
     if money.currency.code == "COP":
         pesos = (abs(money.amount) + unit // 2) // unit
-        return f"$ {_group_thousands(pesos)}"
+        return f"{_group_thousands(pesos)} {'peso' if pesos == 1 else 'pesos'}"
     cents = abs(money.amount) * 100 // unit
-    prefix = "US$" if money.currency.code == "USD" else money.currency.code
-    return f"{prefix} {_group_thousands(cents // 100)},{cents % 100:02d}"
+    number = f"{_group_thousands(cents // 100)},{cents % 100:02d}"
+    if money.currency.code == "USD":
+        return f"{number} {'dólar' if cents == 100 else 'dólares'}"
+    return f"{number} {money.currency.code}"
 
 
 @dataclass(frozen=True, slots=True)

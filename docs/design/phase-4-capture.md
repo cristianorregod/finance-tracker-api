@@ -64,51 +64,63 @@ Scope `transactions:write`. Dos formas (una u otra, nunca las dos):
 { "amount": "$45.000,00", "merchant": "Restaurante Ejemplo", "card": "Tarjeta Visa", "date": "2026-11-29" }
 ```
 
-- `text`: lo que se dicta o escribe. `date` es opcional en ambas formas (por defecto, hoy en la zona horaria del usuario).
-- La forma estructurada es la de la automatización de Wallet: `amount` acepta el formato con símbolo y separadores que entrega Atajos; `merchant` y `card` son opcionales.
+- `text`: lo que se dicta o escribe. Registra un gasto, un ingreso o una transferencia ("20 mil de nómina a ahorros"). `date` es opcional en ambas formas (por defecto, hoy en la zona horaria del usuario).
+- La forma estructurada es la de la automatización de Wallet: `amount` acepta el formato con símbolo y separadores que entrega Atajos; `merchant` y `card` son opcionales. Siempre es un gasto.
 
 Respuesta **201**:
 
 ```json
 {
-  "confirmation": "Listo: $ 45.000 en Restaurantes con Tarjeta Visa.",
+  "confirmation": "Listo: 45.000 pesos en Restaurantes con Tarjeta Visa.",
   "transaction": { "id": 1, "kind": "expense", "source": "quick_entry", "...": "..." },
   "parsed": {
     "kind": "expense", "amount": "45000", "currency": "COP", "occurred_on": "2026-11-29",
     "description": "Almuerzo", "payee": null,
     "account_id": 4, "account_name": "Tarjeta Visa", "account_match": "alias",
     "category_id": 32, "category_name": "Restaurantes", "category_match": "keyword",
+    "to_account_id": null, "to_account_name": null, "to_amount": null, "to_currency": null,
+    "amount_estimated": false, "to_amount_estimated": false,
     "low_confidence": false
   }
 }
 ```
 
+En una transferencia (`kind: "transfer"`), `account_*` y `amount`/`currency` son la cuenta de origen y lo que sale de ella; `to_account_id`, `to_account_name`, `to_amount` y `to_currency` son el destino y lo que recibe (igual a `amount` si las dos cuentas usan la misma moneda); `category_*` es `null`; `amount_estimated` o `to_amount_estimated` es `true` si lo enviado o lo recibido se estimó con la TRM. Fuera de las transferencias, los campos `to_*` son `null` y los dos indicadores, `false`.
+
 `POST /v1/quick-entries/preview` recibe lo mismo, responde `parsed` y `confirmation` (200) y no crea nada.
 
-Errores: sin monto o sin cuentas activas → **422** con un mensaje en español, pensado para que Siri lo lea ("No encontré el monto. Prueba con algo como «45k almuerzo visa»."). El resto de errores usa los mensajes habituales de la API.
+Errores: sin monto, sin cuentas activas, un monto en otra moneda que la de la cuenta, una transferencia sin sus dos cuentas o sin TRM para estimarla → **422** con un mensaje en español, pensado para que Siri lo lea ("No encontré el monto. Prueba con algo como «45k almuerzo visa»."). El resto de errores usa los mensajes habituales de la API.
 
 ## 6. Reglas del parser
 
 Determinístico (sin IA) y en el servidor, que es la **fuente de verdad**. Las tablas de palabras clave son las mismas del parser de texto rápido de la app (`src/features/quick-entry/model/quick-text.ts`); un cambio en una se replica en la otra.
 
 1. **Normalización:** minúsculas y sin tildes.
-2. **Monto:** el primer número del texto, con los formatos de la app: `45k`, `12 mil`, `2,5 millones`, `1.250.000`, `12,99`, `$ 80.000`. Puntos en grupos de tres son miles; si no, la coma o el punto es el decimal. COP se redondea a pesos y USD a centavos. En la forma estructurada también se acepta `45,000.00` (iPhone en inglés) y se ignoran `COP`/`USD`.
+2. **Monto:** el primer número del texto, con los formatos de la app: `45k`, `12 mil`, `2,5 millones`, `1.250.000`, `12,99`, `$ 80.000`. Puntos en grupos de tres son miles; si no, la coma o el punto es el decimal. COP se redondea a pesos y USD a centavos. En la forma estructurada también se acepta `45,000.00` (iPhone en inglés).
+   - **Moneda escrita:** si junto al monto aparece una moneda ("100 dólares", "45 mil pesos", "2 millones de pesos", "US$ 12", "USD 9.99", "COP 45.000"; un `$` solo no cuenta), orienta la cuenta por defecto y debe coincidir con la de la cuenta elegida, nombrada o por defecto. Si no coincide → 422 "La cuenta Efectivo es en pesos; dime el monto en pesos." (o "en dólares"). Nunca se convierte ni se reinterpreta. Vale también para `amount` en la forma estructurada.
 3. **Cuenta** (de las activas), en orden:
    1. un alias del usuario, de una o varias palabras (el más largo gana);
    2. el nombre completo de la cuenta ("tarjeta visa", "banco a");
    3. alias genéricos de la app (`visa`, `master`/`mc`, `efectivo`/`cash`, `nomina`, `ahorro(s)`);
    4. una palabra del nombre (mínimo 3 letras, sin palabras genéricas como "tarjeta" o "banco");
-   5. **por defecto**: la cuenta del último movimiento del mismo tipo; si no hay, la primera cuenta activa. Un ingreso nunca cae por defecto en una tarjeta.
+   5. **por defecto**: entre las cuentas en la moneda base del usuario (en dólares si el texto dice `dólar(es)`, `usd` o `us$`; entre todas si no hay ninguna en esa moneda), la del último movimiento del mismo tipo; si no hay, la primera. Un ingreso nunca cae por defecto en una tarjeta. Así "45 mil almuerzo" no termina en una cuenta en dólares. En la forma estructurada la moneda se deduce de `amount` y `card` ("US$12,99").
 
-   Una coincidencia ambigua (dos cuentas) no cuenta. Las palabras que nombran la cuenta se quitan antes de buscar el monto y la categoría. En la forma estructurada se busca con `card`.
+   Una coincidencia ambigua (dos cuentas) no cuenta. Una cuenta nombrada siempre gana, aunque el texto hable de otra moneda. Las palabras que nombran la cuenta se quitan antes de buscar el monto y la categoría. En la forma estructurada se busca con `card`.
 4. **Categoría**, en orden:
    1. tabla de palabras clave (`almuerzo` → Restaurantes, `uber` → Taxi y transporte público, `salario|sueldo|nomina` → Salario, …);
    2. el nombre de una categoría del usuario escrito en el texto ("30k vehículo");
    3. **historial**: la categoría más usada en los últimos 500 movimientos con la misma descripción o comercio (empate: la más reciente);
    4. **respaldo**: "Otros gastos".
-5. **Tipo:** ingreso si la categoría es de ingreso (por ejemplo, "salario" o "nómina" cuando no es el nombre de una cuenta); si no, gasto. La forma estructurada siempre es gasto.
+5. **Tipo:** transferencia según la regla 8; si no, ingreso si la categoría es de ingreso (por ejemplo, "salario" o "nómina" cuando no es el nombre de una cuenta); si no, gasto. La forma estructurada siempre es gasto.
 6. **Descripción:** las palabras que quedan sin el monto ni la cuenta, sin palabras de relleno en los extremos ("almuerzo con la tarjeta" → "Almuerzo") y con mayúscula inicial; si no queda ninguna, el nombre de la categoría. En la forma estructurada, el comercio (también va a `payee`).
-7. **Confianza baja:** cuenta por defecto o categoría de respaldo. Coincidencias por historial o nombre se consideran seguras.
+7. **Confianza baja:** cuenta por defecto, categoría de respaldo o monto recibido estimado. Coincidencias por historial o nombre se consideran seguras.
+8. **Transferencias** (solo en `text`), con palabras comparadas sin tildes:
+   - **Palabra fuerte** (`transfer…`: transferí, transfiero, transferencia, transferido…; `traslad…`): con dos cuentas es una transferencia; con menos → 422 "No identifiqué las dos cuentas de la transferencia. Prueba con «20 mil de nómina a ahorros»."
+   - **Palabra débil** (`pasé`, `moví`, `envié`): con dos cuentas es una transferencia; con menos se interpreta como hoy ("pasé por el super 20 mil con la visa" es un gasto).
+   - **Cuentas:** dos cuentas distintas, con la misma búsqueda de la regla 3 (dos nombres del mismo largo en lugares distintos no son ambiguos). Origen: la cuenta después de `de`/`desde`/`del`; destino: la que sigue a `a`/`al`/`hacia`/`para` (se saltan `mi`, `la`, `cuenta de`…). Sin marcadores, la primera mencionada es el origen.
+   - **Monto:** el primer número sale de la cuenta de origen, en su moneda. Con monedas distintas, un segundo número es lo recibido, en la moneda del destino ("…, recibí 480 dólares"); si no hay, se estima con la TRM vigente en la fecha (redondeo a pesos enteros o centavos, mitad hacia arriba) y se marca como estimado. Sin TRM → 422 "No hay TRM para esa fecha. Dime cuánto recibiste, por ejemplo «… recibí 480 dólares»." Con la misma moneda, un segundo número se ignora.
+   - **Primer monto en la moneda del destino** ("transferí 100 dólares de nómina a inversión usd"): es lo recibido; lo enviado es el segundo número (en la moneda del origen) o, si no hay, se estima con la TRM igual que arriba (`amount_estimated`). Un monto con una moneda que no corresponde a su lado → el 422 de moneda.
+   - **Descripción:** lo que queda sin la palabra de transferencia, los marcadores, las cuentas, los montos ni "recibí"; si no queda nada, "Transferencia a <destino>". Sin `payee` ni categoría.
 
 La app conserva su parser local para llenar el formulario al instante, sin red. `preview` queda disponible para que la app lo use más adelante.
 
@@ -123,11 +135,16 @@ La app conserva su parser local para llenar el formulario al instante, sin red. 
 
 Una frase corta, en español de Colombia, con espacio normal (Siri la lee en voz alta):
 
+Los montos van con la moneda en palabras ("45.000 pesos", "12,99 dólares"), porque la voz de Siri en español lee "$" como dólares.
+
 | Caso | `confirmation` |
 |---|---|
-| Gasto | `Listo: $ 45.000 en Restaurantes con Tarjeta Visa.` |
-| Ingreso | `Listo: ingreso de $ 2.500.000 en Salario a Banco A.` |
-| Cuenta en dólares | `Listo: US$ 12,99 en Suscripciones con Billetera USD.` |
+| Gasto | `Listo: 45.000 pesos en Restaurantes con Tarjeta Visa.` |
+| Ingreso | `Listo: ingreso de 2.500.000 pesos en Salario a Banco A.` |
+| Cuenta en dólares | `Listo: 12,99 dólares en Suscripciones con Billetera USD.` |
+| Transferencia | `Listo: transferencia de 20.000 pesos de Banco A a Ahorros.` |
+| Transferencia entre monedas | `Listo: transferencia de 2.000.000 pesos de Banco A a Inversión USD; recibes 480,00 dólares.` |
+| Monto recibido estimado | `… Es un estimado con la TRM del día; ajústalo en la app.` |
 | Categoría de respaldo | `… No estoy seguro de la categoría; revísala en la app.` |
 | Cuenta por defecto | `… No estoy seguro de la cuenta; revísala en la app.` |
 | Ambas | `… No estoy seguro de la categoría ni de la cuenta; revísalas en la app.` |
@@ -164,4 +181,4 @@ Antes: en la app, **Más → API keys → Crear API key** con el scope `transact
 
 ## 10. Pruebas
 
-Hash y formato de la key; el texto plano no aparece en la base; scope faltante (403); key revocada o vencida (401); `last_used_at`; 429 del rate limit; alias (normalización, unicidad, coincidencia); casos de texto y estructurados; categoría por historial; idempotencia (repetición y cuerpo distinto); texto de confirmación.
+Hash y formato de la key; el texto plano no aparece en la base; scope faltante (403); key revocada o vencida (401); `last_used_at`; 429 del rate limit; alias (normalización, unicidad, coincidencia); casos de texto y estructurados; categoría por historial; cuenta por defecto en la moneda base o en dólares; montos con moneda distinta a la de la cuenta (texto, Wallet y transferencias); transferencias (con y sin marcadores, entre monedas con monto explícito o estimado, sin TRM, sin dos cuentas, palabras débiles); idempotencia (repetición y cuerpo distinto); texto de confirmación.

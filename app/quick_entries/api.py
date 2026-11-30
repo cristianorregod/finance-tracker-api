@@ -11,6 +11,8 @@ from app.accounts.infrastructure import SqlAlchemyAccountRepository
 from app.categories.infrastructure import SqlAlchemyCategoryRepository
 from app.core.db import SessionDep
 from app.currencies.domain import Currency
+from app.currencies.infrastructure import SqlAlchemyExchangeRateRepository
+from app.currencies.service import ExchangeRateService
 from app.identity.api import ClockDep, TransactionsWriter
 from app.identity.infrastructure import SqlAlchemyUserRepository
 from app.quick_entries.domain import QuickEntryPlan, QuickEntryRequest
@@ -70,20 +72,34 @@ class QuickEntryBody(BaseModel):
 
 
 class ParsedEntryResponse(BaseModel):
+    # income, expense or transfer.
     kind: TransactionKind
-    # Positive, in the account currency.
+    # Positive, in the account currency (the source account of a transfer).
     amount: str
     currency: str
     occurred_on: dt.date
     description: str
     payee: str | None
+    # The account of an income or expense; the source account of a transfer.
     account_id: int
     account_name: str
     account_match: AccountMatch
-    category_id: int
-    category_name: str
-    category_match: CategoryMatch
-    # The account was a default or the category the fallback: worth reviewing in the app.
+    # Null for transfers.
+    category_id: int | None
+    category_name: str | None
+    category_match: CategoryMatch | None
+    # Transfers only (null otherwise): the destination account and what it receives, equal
+    # to `amount` when both accounts use the same currency.
+    to_account_id: int | None
+    to_account_name: str | None
+    to_amount: str | None
+    to_currency: str | None
+    # Transfers between currencies: the amount sent (`amount`) or received (`to_amount`) was
+    # estimated with the day's exchange rate. False otherwise.
+    amount_estimated: bool
+    to_amount_estimated: bool
+    # The account was a default, the category the fallback or a transfer amount an estimate:
+    # worth reviewing in the app.
     low_confidence: bool
 
     @classmethod
@@ -98,9 +114,15 @@ class ParsedEntryResponse(BaseModel):
             account_id=plan.account.id,
             account_name=plan.account.name,
             account_match=plan.account_match,
-            category_id=plan.category.id,
-            category_name=plan.category.name,
+            category_id=plan.category.id if plan.category else None,
+            category_name=plan.category.name if plan.category else None,
             category_match=plan.category_match,
+            to_account_id=plan.to_account.id if plan.to_account else None,
+            to_account_name=plan.to_account.name if plan.to_account else None,
+            to_amount=plan.to_amount.to_decimal_string() if plan.to_amount else None,
+            to_currency=plan.to_amount.currency.code if plan.to_amount else None,
+            amount_estimated=plan.amount_estimated,
+            to_amount_estimated=plan.to_amount_estimated,
             low_confidence=plan.low_confidence,
         )
 
@@ -135,6 +157,7 @@ def get_quick_entry_service(session: SessionDep, clock: ClockDep) -> QuickEntryS
         history=SqlAlchemyQuickEntryHistory(session),
         transactions=build_transaction_service(session, clock),
         users=SqlAlchemyUserRepository(session),
+        rates=ExchangeRateService(rates=SqlAlchemyExchangeRateRepository(session), clock=clock),
         clock=clock,
     )
 
@@ -166,7 +189,12 @@ IdempotencyKey = Annotated[
     status_code=status.HTTP_201_CREATED,
     responses={
         409: {"description": "The same Idempotency-Key is being processed"},
-        422: {"description": "No amount, no active account, or a reused Idempotency-Key"},
+        422: {
+            "description": (
+                "No amount, no active account, unclear transfer accounts, no exchange rate "
+                "to estimate a transfer, or a reused Idempotency-Key"
+            )
+        },
     },
 )
 def create_quick_entry(
@@ -176,8 +204,9 @@ def create_quick_entry(
     idempotency: IdempotencyServiceDep,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    """Record a movement from one line of text or an Apple Pay purchase and return a short
-    confirmation for Siri. A repeated ``Idempotency-Key`` replays the first response."""
+    """Record a movement (an expense, an income or, from text, a transfer) from one line of
+    text or an Apple Pay purchase and return a short confirmation for Siri. A repeated
+    ``Idempotency-Key`` replays the first response."""
     request_hash = payload.fingerprint()
     if idempotency_key is not None:
         stored = idempotency.replay(

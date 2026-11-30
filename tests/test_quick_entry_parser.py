@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -6,15 +7,22 @@ import pytest
 from app.accounts.domain import Account, AccountType
 from app.categories.domain import Category, CategoryKind
 from app.currencies.domain import COP, USD, Currency, Money
+from app.quick_entries.domain import spoken_amount
 from app.quick_entries.parser import (
     AccountMatch,
     CategoryMatch,
+    TransferStrength,
     category_for_text,
     description_from,
     find_account,
     find_amount_text,
+    find_amounts,
+    find_transfer_accounts,
+    find_transfer_words,
     is_amount_word,
+    mentions_dollars,
     parse_amount,
+    round_to_input,
     selectable_categories,
 )
 
@@ -151,6 +159,74 @@ def test_the_first_number_is_the_amount(text: str, expected: str | None) -> None
     assert find_amount_text(text) == expected
 
 
+def test_every_amount_is_found_in_order() -> None:
+    found = find_amounts("transferí 2 millones a inversión, recibí 480 dólares")
+
+    assert [(amount.text, amount.currency) for amount in found] == [("2m", None), ("480", "USD")]
+    assert find_amounts("sin monto") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "currency"),
+    [
+        ("100 dólares de nómina", "USD"),
+        ("12,99 usd", "USD"),
+        ("US$12,99", "USD"),
+        ("USD 9.99", "USD"),
+        ("45 mil pesos almuerzo", "COP"),
+        ("2 millones de pesos", "COP"),
+        ("COP 45.000,00", "COP"),
+        ("45,000.00 COP", "COP"),
+        # A bare "$" or a following word that is not a currency tags nothing.
+        ("$ 80.000", None),
+        ("20 mil de nómina", None),
+        ("45k almuerzo", None),
+    ],
+)
+def test_amounts_carry_the_currency_written_next_to_them(text: str, currency: str | None) -> None:
+    assert find_amounts(text)[0].currency == currency
+
+
+def test_converted_amounts_round_half_up_to_whole_pesos_or_cents() -> None:
+    assert round_to_input(Decimal("50600.5"), COP) == Money(5_060_100, COP)
+    assert round_to_input(Decimal("50600.49"), COP) == Money(5_060_000, COP)
+    assert round_to_input(Decimal("487.745"), USD) == Money(48_775, USD)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12 dólares", True),
+        ("12 DOLARES almuerzo", True),
+        ("1 dólar", True),
+        ("12 usd", True),
+        ("12usd", True),
+        ("US$ 12,99", True),
+        ("$ 12.000", False),
+        ("12 pesos", False),
+        ("carro usado", False),
+    ],
+)
+def test_dollar_words_are_recognized(text: str, expected: bool) -> None:
+    assert mentions_dollars(text) is expected
+
+
+@pytest.mark.parametrize(
+    ("money", "expected"),
+    [
+        (Money(4_500_000, COP), "45.000 pesos"),
+        (Money(250_000_000, COP), "2.500.000 pesos"),
+        (Money(100, COP), "1 peso"),
+        (Money(1_299, USD), "12,99 dólares"),
+        (Money(48_000, USD), "480,00 dólares"),
+        (Money(100, USD), "1,00 dólar"),
+        (Money(123_456, Currency("EUR", 2)), "1.234,56 EUR"),
+    ],
+)
+def test_spoken_amounts_name_the_currency(money: Money, expected: str) -> None:
+    assert spoken_amount(money) == expected
+
+
 def test_amount_words_are_recognized() -> None:
     assert [is_amount_word(word) for word in ["45k", "mil", "$80.000", "12,99,", "visa"]] == [
         True,
@@ -214,6 +290,79 @@ def test_the_longest_alias_wins() -> None:
     found = find_account(["Visa", "Banco", "A"], accounts)
     assert found is not None
     assert found.account.id == 2
+
+
+@pytest.mark.parametrize(
+    ("tokens", "strength", "used"),
+    [
+        (["transferí", "20k"], TransferStrength.STRONG, {0}),
+        (["20k", "Transferencia"], TransferStrength.STRONG, {1}),
+        (["transfiero", "20k"], TransferStrength.STRONG, {0}),
+        (["trasladé", "20k"], TransferStrength.STRONG, {0}),
+        (["pasé", "20k"], TransferStrength.WEAK, {0}),
+        (["movi", "20k"], TransferStrength.WEAK, {0}),
+        (["envié", "20k"], TransferStrength.WEAK, {0}),
+        (["pasé", "la", "transferencia"], TransferStrength.STRONG, {0, 2}),
+    ],
+)
+def test_transfer_words_are_strong_or_weak(
+    tokens: list[str], strength: TransferStrength, used: set[int]
+) -> None:
+    found = find_transfer_words(tokens)
+
+    assert found is not None
+    assert (found.strength, set(found.tokens)) == (strength, used)
+
+
+@pytest.mark.parametrize("tokens", [["45k", "almuerzo"], ["45k", "pasaje"], ["me", "pasaron"]])
+def test_other_words_are_not_transfer_words(tokens: list[str]) -> None:
+    assert find_transfer_words(tokens) is None
+
+
+@pytest.mark.parametrize(
+    ("tokens", "source", "destination"),
+    [
+        (["20k", "de", "banco", "a", "a", "ahorros"], 1, 6),
+        (["20k", "a", "ahorros", "desde", "banco", "a"], 1, 6),
+        (["20k", "hacia", "ahorros", "del", "efectivo"], 2, 6),
+        # Without markers, the first account mentioned is the source.
+        (["20k", "efectivo", "ahorros"], 2, 6),
+        # Only one marker: it decides both ends.
+        (["20k", "a", "billetera", "bdb"], 4, 3),
+        (["20k", "billetera", "desde", "bdb"], 4, 3),
+        # "cuenta de" is part of how an account is called, not a "from" marker.
+        (["20k", "del", "efectivo", "a", "mi", "cuenta", "de", "ahorros"], 2, 6),
+    ],
+)
+def test_transfers_find_the_source_and_the_destination(
+    tokens: list[str], source: int, destination: int
+) -> None:
+    found = find_transfer_accounts(tokens, ACCOUNTS)
+
+    assert found is not None
+    assert (found.source.account.id, found.destination.account.id) == (source, destination)
+
+
+def test_two_accounts_with_names_of_the_same_length_are_both_found() -> None:
+    accounts = [_account(1, "Banco A"), _account(2, "Banco B")]
+
+    found = find_transfer_accounts(["de", "banco", "b", "a", "banco", "a"], accounts)
+
+    assert found is not None
+    assert (found.source.account.id, found.destination.account.id) == (2, 1)
+    assert set(found.markers) == {0, 3}
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        ["20k", "a", "ahorros"],
+        # The same account twice is not a transfer.
+        ["20k", "de", "bdb", "a", "visa"],
+    ],
+)
+def test_transfers_need_two_different_accounts(tokens: list[str]) -> None:
+    assert find_transfer_accounts(tokens, ACCOUNTS) is None
 
 
 def test_selectable_categories_follow_the_app_rule() -> None:
